@@ -3,13 +3,29 @@ import AVFoundation
 import Cocoa
 import CoreAudio
 
+struct InputDeviceChange {
+    let oldDeviceID: AudioDeviceID
+    let newDeviceID: AudioDeviceID
+    let oldDeviceName: String?
+    let newDeviceName: String?
+}
+
 class AudioSessionService {
     // Callback closures
     var onSessionInterruption: ((Bool) -> Void)?
-    var onRouteChange: (() -> Void)?
-    var onDeviceChange: ((String?) -> Void)?  // New callback with device name
+    var onDefaultInputDeviceChanged: ((InputDeviceChange) -> Void)?
+
+    private let listenerQueue = DispatchQueue(label: "com.dial8.audioSession.defaultInputListener")
+    private var isListeningForDefaultInputChanges = false
+    private var currentInputDeviceID: AudioDeviceID?
+    #if os(macOS)
+    private lazy var defaultInputListenerBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        self?.handleDefaultInputDeviceChanged()
+    }
+    #endif
     
     init() {
+        currentInputDeviceID = getDefaultInputDeviceID()
         setupAudioSessionNotifications()
     }
     
@@ -25,13 +41,9 @@ class AudioSessionService {
         )
         #endif
 
-        // Add observer for audio route changes (device changes)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAudioRouteChange),
-            name: NSNotification.Name.AVAudioEngineConfigurationChange,
-            object: nil
-        )
+        #if os(macOS)
+        registerDefaultInputDeviceListener()
+        #endif
     }
     
     // MARK: - Notification Handlers
@@ -54,22 +66,29 @@ class AudioSessionService {
         #endif
     }
 
-    @objc func handleAudioRouteChange(_ notification: Notification) {
-        print("🎧 Audio route change detected")
-        
-        // Get the new device name
-        let deviceName = getCurrentInputDeviceName()
-        print("🎤 New input device: \(deviceName ?? "Unknown")")
-        
-        // Call both callbacks
-        onDeviceChange?(deviceName)
-        onRouteChange?()
-    }
-    
     // MARK: - Device Name Detection
+
+    func getCurrentInputDeviceID() -> AudioDeviceID? {
+        #if os(macOS)
+        return getDefaultInputDeviceID()
+        #else
+        return nil
+        #endif
+    }
     
     func getCurrentInputDeviceName() -> String? {
         #if os(macOS)
+        guard let deviceID = getDefaultInputDeviceID() else {
+            return nil
+        }
+        return getDeviceName(for: deviceID)
+        #else
+        // iOS implementation would use AVAudioSession
+        return AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
+        #endif
+    }
+
+    private func getDefaultInputDeviceID() -> AudioDeviceID? {
         var deviceID = AudioDeviceID(0)
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
@@ -92,15 +111,20 @@ class AudioSessionService {
             print("Failed to get default input device ID: \(status)")
             return nil
         }
-        
-        // Get the device name
-        propertyAddress.mSelector = kAudioDevicePropertyDeviceNameCFString
-        propertyAddress.mScope = kAudioObjectPropertyScopeGlobal
-        
+
+        return deviceID
+    }
+
+    private func getDeviceName(for deviceID: AudioDeviceID) -> String? {
+        var propertyAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceNameCFString,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
         var deviceName: CFString?
-        dataSize = UInt32(MemoryLayout<CFString?>.size)
-        
-        let nameStatus = AudioObjectGetPropertyData(
+        var dataSize = UInt32(MemoryLayout<CFString?>.size)
+
+        let status = AudioObjectGetPropertyData(
             deviceID,
             &propertyAddress,
             0,
@@ -108,22 +132,88 @@ class AudioSessionService {
             &dataSize,
             &deviceName
         )
-        
-        guard nameStatus == noErr, let name = deviceName as String? else {
-            print("Failed to get device name: \(nameStatus)")
+
+        guard status == noErr, let name = deviceName as String? else {
+            print("Failed to get device name: \(status)")
             return nil
         }
-        
+
         return name
-        #else
-        // iOS implementation would use AVAudioSession
-        return AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
-        #endif
     }
+
+    #if os(macOS)
+    private func registerDefaultInputDeviceListener() {
+        guard !isListeningForDefaultInputChanges else { return }
+
+        var propertyAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &propertyAddress,
+            listenerQueue,
+            defaultInputListenerBlock
+        )
+
+        guard status == noErr else {
+            print("Failed to register default input device listener: \(status)")
+            return
+        }
+
+        isListeningForDefaultInputChanges = true
+    }
+
+    private func unregisterDefaultInputDeviceListener() {
+        guard isListeningForDefaultInputChanges else { return }
+
+        var propertyAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let status = AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &propertyAddress,
+            listenerQueue,
+            defaultInputListenerBlock
+        )
+
+        if status != noErr {
+            print("Failed to unregister default input device listener: \(status)")
+        }
+
+        isListeningForDefaultInputChanges = false
+    }
+
+    private func handleDefaultInputDeviceChanged() {
+        guard let newDeviceID = getDefaultInputDeviceID() else { return }
+
+        let oldDeviceID = currentInputDeviceID ?? newDeviceID
+        guard oldDeviceID != newDeviceID else { return }
+
+        let change = InputDeviceChange(
+            oldDeviceID: oldDeviceID,
+            newDeviceID: newDeviceID,
+            oldDeviceName: getDeviceName(for: oldDeviceID),
+            newDeviceName: getDeviceName(for: newDeviceID)
+        )
+
+        currentInputDeviceID = newDeviceID
+        print("🎧 Default input device changed: \(change.oldDeviceName ?? "Unknown") -> \(change.newDeviceName ?? "Unknown")")
+        onDefaultInputDeviceChanged?(change)
+    }
+    #endif
     
     // MARK: - Cleanup
     
     deinit {
         NotificationCenter.default.removeObserver(self)
+        #if os(macOS)
+        unregisterDefaultInputDeviceListener()
+        #endif
     }
 } 

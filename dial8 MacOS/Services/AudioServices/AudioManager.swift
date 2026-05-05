@@ -4,6 +4,7 @@ import AVFoundation
 import ApplicationServices  // For AXIsProcessTrusted()
 import Foundation  // Import Foundation for NotificationCenter
 import Cocoa  // For UI components like CursorLoaderIndicator
+import CoreAudio
 
 // Define Recording Modes
 enum RecordingMode {
@@ -59,6 +60,7 @@ class AudioManager: ObservableObject {
     @Published private(set) var isSpeechDetected = false
     @Published var recordingStartTime: Date?
     @Published private(set) var currentInputDeviceName: String?
+    @Published private(set) var currentInputDeviceID: AudioDeviceID?
     
     // Dependencies
     @ObservedObject var whisperManager = WhisperManager.shared
@@ -186,78 +188,13 @@ class AudioManager: ObservableObject {
                 self.setupAudioEngine()
             }
         }
-        
-        // Setup device change callback
-        audioSessionService.onDeviceChange = { [weak self] deviceName in
-            guard let self = self else { return }
-            
-            // Update current device name
-            DispatchQueue.main.async {
-                self.currentInputDeviceName = deviceName
-                
-                // If recording, show the device change notification
-                if self.isRecording {
-                    self.audioHUDService.showDeviceChangeNotification(deviceName: deviceName ?? "Unknown Device")
-                }
-            }
+
+        audioSessionService.onDefaultInputDeviceChanged = { [weak self] change in
+            self?.handleDefaultInputDeviceChanged(change)
         }
-        
-        audioSessionService.onRouteChange = { [weak self] in
-            guard let self = self, !self.isConfigurationPending else { return }
-            
-            self.isConfigurationPending = true
-            
-            // Save current state
-            let wasRecording = self.isRecording
-            
-            // Stop all audio activity first
-            self.speechDetectionService.stopSpeechDetection()
-            
-            // Stop recording but process the audio to preserve it
-            self.recordingService.stopRecording(withFinalProcessing: true) { [weak self] finalFileURL in
-                guard let self = self else { return }
-                
-                // If there's audio to preserve, add it to the processing queue
-                if let finalFileURL = finalFileURL {
-                    print("📝 Preserving audio from before device switch")
-                    let timestamp = self.speechDetectionService.getLastSpeechTime() ?? Date()
-                    self.audioProcessingQueueService.addToProcessingQueue(
-                        audioURL: finalFileURL,
-                        timestamp: timestamp
-                    )
-                }
-                
-                // Update UI state
-                DispatchQueue.main.async {
-                    self.isRecording = false
-                    self.hideNotchIndicator()
-                    
-                    // Wait for UI updates to complete
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        // Stop the engine after UI is updated
-                        self.audioEngineService.stopEngine()
-                        
-                        // Wait for engine to fully stop
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            // Setup new engine
-                            self.setupAudioEngine()
-                            
-                            // If we were recording, restore state and restart
-                            if wasRecording {
-                                print("🎙️ Restarting recording after device change...")
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                                    // In block mode, preserve accumulated text
-                                    let shouldPreserve = !self.isStreamingMode
-                                    self.startRecording(preserveAccumulatedText: shouldPreserve)
-                                }
-                            }
-                            
-                            self.isConfigurationPending = false
-                            print("✅ Audio engine reconfigured successfully")
-                        }
-                    }
-                }
-            }
+
+        audioEngineService.onEngineConfigurationChange = { [weak self] in
+            self?.handleEngineConfigurationChange()
         }
         
         // Connect AudioPermissionService to AudioManager
@@ -359,8 +296,10 @@ class AudioManager: ObservableObject {
         
         // Get initial device name but don't show notification
         DispatchQueue.global().async { [weak self] in
+            let deviceID = self?.audioSessionService.getCurrentInputDeviceID()
             let deviceName = self?.audioSessionService.getCurrentInputDeviceName()
             DispatchQueue.main.async {
+                self?.currentInputDeviceID = deviceID
                 self?.currentInputDeviceName = deviceName
             }
         }
@@ -574,11 +513,8 @@ class AudioManager: ObservableObject {
         // Setup the engine
         setupAudioEngine()
         
-        // Add a minimum delay to ensure loading animation is visible
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            // Check engine state and wait for it to be ready
-            self?.checkEngineReadyAndStartRecording()
-        }
+        // Check engine state and wait for it to be ready
+        checkEngineReadyAndStartRecording()
     }
     
     private func checkEngineReadyAndStartRecording(attempts: Int = 0) {
@@ -619,7 +555,7 @@ class AudioManager: ObservableObject {
                     self.speechDetectionService.startSpeechDetection(with: engine)
                 }
             }
-        } else if attempts < 10 { // Max 1 second wait (10 * 100ms)
+        } else if attempts < 5 { // Max 0.5 second wait
             // Engine not ready yet, check again in 100ms
             print("AudioManager: Engine not ready yet, checking again... (attempt \(attempts + 1))")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -639,28 +575,30 @@ class AudioManager: ObservableObject {
         }
     }
     
-    private func setupAudioEngine() {
+    private func setupAudioEngine(markConfigurationPending: Bool = true) {
         print("AudioManager: Setting up audio engine - START")
-        
+
         // Prevent multiple simultaneous setups
-        guard !isConfigurationPending else {
+        guard !markConfigurationPending || !isConfigurationPending else {
             print("Setup already in progress, skipping...")
             return
         }
-        
-        isConfigurationPending = true
-        
+
+        if markConfigurationPending {
+            isConfigurationPending = true
+        }
+
         // Stop any existing engine first
         audioEngineService.stopEngine()
-        
+
         // Initialize a new audio engine
         self.audioEngineService.setupAudioEngine()
-        
+
         // Set up audio buffer callback for level monitoring
         self.audioEngineService.onAudioBuffer = { [weak self] buffer in
             AudioLevelMonitor.shared.processAudioBuffer(buffer)
         }
-        
+
         // Start the engine
         if self.audioEngineService.startEngine() {
             print("AudioManager: Audio engine started successfully")
@@ -669,10 +607,77 @@ class AudioManager: ObservableObject {
             // Use recovery service instead of direct recovery
             self.audioRecoveryService.attemptRecovery()
         }
-        
-        self.isConfigurationPending = false
+
+        if markConfigurationPending {
+            self.isConfigurationPending = false
+        }
     }
-    
+
+    private func handleDefaultInputDeviceChanged(_ change: InputDeviceChange) {
+        DispatchQueue.main.async {
+            self.currentInputDeviceID = change.newDeviceID
+            self.currentInputDeviceName = change.newDeviceName
+        }
+
+        guard isRecording else { return }
+
+        audioHUDService.showDeviceChangeNotification(deviceName: change.newDeviceName ?? "Unknown Device")
+        rebindActiveRecording(reason: "default input device changed")
+    }
+
+    private func handleEngineConfigurationChange() {
+        guard isRecording, !isConfigurationPending else { return }
+        let engineIsHealthy = (audioEngineService.audioEngine?.isRunning ?? false) && audioEngineService.engineState != .inactive
+        guard !engineIsHealthy else {
+            print("AudioManager: Ignoring engine configuration change while engine remains healthy")
+            return
+        }
+
+        print("AudioManager: Engine configuration changed and engine is no longer healthy")
+        rebindActiveRecording(reason: "engine configuration invalidated")
+    }
+
+    private func rebindActiveRecording(reason: String) {
+        guard isRecording, !isConfigurationPending else { return }
+
+        isConfigurationPending = true
+        print("AudioManager: Rebinding active recording because \(reason)")
+
+        if let currentSegmentURL = recordingService.startNewAudioSegment() {
+            let segmentTimestamp = self.speechDetectionService.getLastSpeechTime() ?? Date()
+            audioProcessingQueueService.addToProcessingQueue(
+                audioURL: currentSegmentURL,
+                timestamp: segmentTimestamp
+            )
+        }
+
+        speechDetectionService.stopSpeechDetection()
+        audioEngineService.stopEngine()
+        setupAudioEngine(markConfigurationPending: false)
+
+        guard audioEngineService.audioEngine != nil, audioEngineService.engineState != .inactive else {
+            print("AudioManager: Failed to rebuild engine during active recording rebind")
+            isConfigurationPending = false
+            recordingService.stopRecording(withFinalProcessing: false) { [weak self] _ in
+                guard let self = self else { return }
+                DispatchQueue.main.async {
+                    self.isRecording = false
+                    self.isAudioSetupInProgress = false
+                    self.hideNotchIndicator()
+                    self.showEngineFailedNotification()
+                }
+            }
+            return
+        }
+
+        audioEngineService.setStreamingState()
+        if let engine = audioEngineService.audioEngine {
+            speechDetectionService.startSpeechDetection(with: engine)
+        }
+
+        isConfigurationPending = false
+    }
+
     // MARK: - Speech Detection
     
     private func setupSpeechDetectionCallbacks() {

@@ -122,12 +122,12 @@ struct DeviceNameView: View {
             // Text content
             VStack(alignment: .leading, spacing: 2) {
                 // First line: Action text
-                Text("Input change detected")
+                Text("Microphone changed")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundColor(.white.opacity(0.7))
                 
                 // Second line: Device name
-                Text("Switching to \(deviceName)")
+                Text("Using \(deviceName)")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
                     .lineLimit(1)

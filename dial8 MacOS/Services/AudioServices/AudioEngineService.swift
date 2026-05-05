@@ -13,6 +13,7 @@ class AudioEngineService: ObservableObject {
     @Published private(set) var engineState: AudioEngineState = .inactive
     
     var onAudioBuffer: ((AVAudioPCMBuffer) -> Void)?
+    var onEngineConfigurationChange: (() -> Void)?
     private var isConfigurationPending = false
     
     // Added converterNode for sample rate conversion
@@ -20,90 +21,31 @@ class AudioEngineService: ObservableObject {
     
     private var isRecoveryInProgress = false
     private var currentFormat: AVAudioFormat?
-    private var deviceChangeObserver: NSObjectProtocol?
     private var configChangeObserver: NSObjectProtocol?
     
     private var audioConverter: AVAudioConverter?
     
     init() {
-        setupNotifications()
         // Don't automatically setup the audio engine
         // It will be setup when needed
     }
-    
-    private func setupNotifications() {
-        // Remove any existing observers
-        if let observer = deviceChangeObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
+
+    private func refreshConfigurationObserver() {
         if let observer = configChangeObserver {
             NotificationCenter.default.removeObserver(observer)
+            configChangeObserver = nil
         }
-        
-        // Observe system device changes
-        deviceChangeObserver = NotificationCenter.default.addObserver(
-            forName: NSNotification.Name.AVAudioEngineConfigurationChange,
-            object: nil,
-            queue: .main) { [weak self] _ in
-                print("AudioEngineService: Device configuration change detected")
-                self?.handleDeviceChange()
-        }
-        
-        // Observe audio engine configuration changes
+
+        guard let audioEngine = audioEngine else { return }
+
         configChangeObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: audioEngine,
-            queue: .main) { [weak self] _ in
-                print("AudioEngineService: Engine configuration change detected")
-                self?.handleConfigurationChange()
-        }
-    }
-    
-    private func handleDeviceChange() {
-        print("AudioEngineService: Device change detected")
-        // Use a longer delay for device changes to allow the system to stabilize
-        gracefulReconfiguration(delay: 0.3)
-    }
-    
-    private func handleConfigurationChange() {
-        print("AudioEngineService: Configuration change detected")
-        gracefulReconfiguration(delay: 0.1)
-    }
-    
-    private func gracefulReconfiguration(delay: TimeInterval) {
-        // Only reconfigure if not already in progress
-        guard !isConfigurationPending && !isRecoveryInProgress else {
-            print("AudioEngineService: Reconfiguration already in progress")
-            return
-        }
-        
-        isConfigurationPending = true
-        engineState = .inactive
-        
-        // Stop engine gracefully
-        if let converter = converterNode {
-            converter.removeTap(onBus: 0)
-            converterNode = nil
-        }
-        
-        audioEngine?.stop()
-        audioEngine = nil
-        currentFormat = nil
-        
-        // Wait before reconfiguring
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self = self else { return }
-            
-            // Setup new engine
-            self.setupAudioEngine()
-            
-            // Wait for engine to be ready before restoring state
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                // Restore previous state if needed
-                if self.engineState == .warmStandby {
-                    self.isConfigurationPending = false
-                }
-            }
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, !self.isConfigurationPending else { return }
+            print("AudioEngineService: Engine configuration change detected")
+            self.onEngineConfigurationChange?()
         }
     }
     
@@ -120,6 +62,8 @@ class AudioEngineService: ObservableObject {
             print("AudioEngineService: Failed to create audio engine")
             return
         }
+
+        refreshConfigurationObserver()
         
         // Get the native input format
         let inputNode = audioEngine.inputNode
@@ -191,19 +135,8 @@ class AudioEngineService: ObservableObject {
         
         // Prepare engine
         audioEngine.prepare()
-        
-        // Try to start the engine immediately
-        do {
-            try audioEngine.start()
-            engineState = .warmStandby
-            print("AudioEngineService: Engine initialized and started successfully")
-        } catch {
-            print("AudioEngineService: Failed to start engine during setup: \(error)")
-            engineState = .inactive
-            if !isRecoveryInProgress {
-                attemptRecovery()
-            }
-        }
+        engineState = .inactive
+        print("AudioEngineService: Engine graph initialized successfully")
     }
     
     func startEngine() -> Bool {
@@ -213,6 +146,10 @@ class AudioEngineService: ObservableObject {
         }
         
         do {
+            if audioEngine.isRunning {
+                engineState = .warmStandby
+                return true
+            }
             try audioEngine.start()
             engineState = .warmStandby
             print("AudioEngineService: Engine started successfully")
@@ -253,6 +190,10 @@ class AudioEngineService: ObservableObject {
         audioEngine = nil
         currentFormat = nil
         audioConverter = nil
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configChangeObserver = nil
+        }
         
         // Reset configuration state
         isConfigurationPending = false
@@ -274,20 +215,7 @@ class AudioEngineService: ObservableObject {
         
         // If engine is not available or not running, set it up
         if audioEngine == nil || !(audioEngine?.isRunning ?? false) {
-            print("AudioEngineService: Setting up new engine for streaming")
-            setupAudioEngine()
-            
-            // Wait for engine to be ready
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                guard let self = self else { return }
-                
-                if let engine = self.audioEngine, engine.isRunning {
-                    self.engineState = .streaming
-                    print("AudioEngineService: Engine ready and set to streaming state")
-                } else {
-                    print("AudioEngineService: Failed to prepare engine for streaming")
-                }
-            }
+            print("AudioEngineService: Cannot enter streaming state without a running engine")
             return
         }
         
@@ -345,9 +273,6 @@ class AudioEngineService: ObservableObject {
     
     deinit {
         // Remove observers
-        if let observer = deviceChangeObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
         if let observer = configChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }

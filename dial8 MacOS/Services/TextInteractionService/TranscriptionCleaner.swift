@@ -6,10 +6,6 @@ import FoundationModels
 class TranscriptionCleaner {
     static let shared = TranscriptionCleaner()
     
-    #if canImport(FoundationModels)
-    @available(macOS 26.0, *)
-    private lazy var session: LanguageModelSession = LanguageModelSession()
-    #endif
     private let queue = DispatchQueue(label: "com.dial8.transcriptionCleaner")
     
     private init() {}
@@ -155,6 +151,7 @@ class TranscriptionCleaner {
         """
         
         do {
+            let session = LanguageModelSession()
             let response = try await session.respond(to: prompt)
             let cleanedText = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
             
