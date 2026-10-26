@@ -39,6 +39,10 @@ codesign --force --options runtime --sign "Developer ID Application: YOUR_NAME (
 
 ### Distribution and Notarization
 
+To build a shareable DMG, run `scripts/release-dmg.sh [output.dmg]` (default output `build/release/Dial8.dmg`). It builds Release with your Developer ID identity, re-signs Sparkle's nested helpers with the hardened runtime and a secure timestamp (Xcode leaves them ad-hoc signed, and the notary service rejects that), signs the app with `scripts/Dial8.dist.entitlements`, creates and signs the DMG, notarizes it, and staples it. It fails loudly at any step. It needs the one-time `AC_PASSWORD` notarytool profile below. Override the defaults with `SIGN_ID` and `NOTARY_PROFILE`.
+
+Manual steps, for reference:
+
 ```bash
 # Store notarization credentials (one-time setup)
 xcrun notarytool store-credentials "AC_PASSWORD" \
