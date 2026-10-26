@@ -11,6 +11,8 @@ class AudioTranscriptionService: ObservableObject {
     @Published var useLocalWhisperModel = true
     @Published var whisperModelIsReady: Bool = false
     @Published private(set) var accumulatedText: String = ""
+    /// The model pinned when `accumulatedText` was transcribed; nil only while the text is empty.
+    private(set) var accumulatedModel: TranscriptionModelID?
     @Published private(set) var isProcessingSpeech = false
     
     // Dependencies
@@ -84,13 +86,14 @@ class AudioTranscriptionService: ObservableObject {
         )
     }
     
-    func handleTranscriptionResult(_ transcription: String, recordingStartTime: Date?, isTemporary: Bool = false) {
-        print("🔴 AudioTranscriptionService.handleTranscriptionResult called with: \"\(transcription)\"")
+    func handleTranscriptionResult(_ transcription: String, model: TranscriptionModelID, recordingStartTime: Date?, isTemporary: Bool = false) {
+        print("🔴 AudioTranscriptionService.handleTranscriptionResult called with [\(model.key)]: \"\(transcription)\"")
         
         DispatchQueue.main.async {
             // If this is temporary accumulated text, store it locally
             if isTemporary {
                 self.accumulatedText = transcription
+                self.accumulatedModel = model
             } else {
                 // Otherwise forward to the result handler
                 print("🔴 AudioTranscriptionService: Forwarding transcription to TranscriptionResultHandler")
@@ -98,6 +101,7 @@ class AudioTranscriptionService: ObservableObject {
                 // Forward to TranscriptionResultHandler with the start time
                 TranscriptionResultHandler.shared.handleTranscriptionResult(
                     transcription,
+                    model: model,
                     recordingStartTime: recordingStartTime,
                     isTemporary: false
                 )
@@ -118,8 +122,8 @@ class AudioTranscriptionService: ObservableObject {
             guard let self = self else { return }
             DispatchQueue.main.async {
                 switch result {
-                case .success(let transcription):
-                    self.handleTranscriptionResult(transcription, recordingStartTime: Date())
+                case .success(let output):
+                    self.handleTranscriptionResult(output.text, model: output.model, recordingStartTime: Date())
                 case .failure(let error):
                     TranscriptionErrorPresenter.present(error)
                 }
@@ -130,6 +134,12 @@ class AudioTranscriptionService: ObservableObject {
     }
     
     private func sendAudioToBackend(fileURL: URL, completion: @escaping () -> Void) {
+        // Pin the model before the request goes out, as TranscriptionEngineRouter does.
+        guard let model = TranscriptionModelID.current else {
+            TranscriptionErrorPresenter.present(TranscriptionEngineError.noWhisperModelSelected)
+            completion()
+            return
+        }
         let url = URL(string: "http://localhost:8180/stt")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -166,7 +176,7 @@ class AudioTranscriptionService: ObservableObject {
                     let transcription = TranscriptionUtils.extractTranscription(from: jsonString)
                     print("Transcription received: \(transcription)")
 
-                    self.handleTranscriptionResult(transcription, recordingStartTime: Date())
+                    self.handleTranscriptionResult(transcription, model: model, recordingStartTime: Date())
                 }
             }
 
@@ -180,12 +190,14 @@ class AudioTranscriptionService: ObservableObject {
         DispatchQueue.main.async {
             // Simply set the text to empty without animation
             self.accumulatedText = ""
+            self.accumulatedModel = nil
         }
     }
     
-    func updateAccumulatedText(_ text: String) {
+    func updateAccumulatedText(_ text: String, model: TranscriptionModelID) {
         DispatchQueue.main.async {
             self.accumulatedText = text
+            self.accumulatedModel = model
         }
     }
 } 

@@ -56,8 +56,13 @@ class AudioSegmentationService: ObservableObject {
     // Handle accumulated text when stopping recording without a final segment
     func handleAccumulatedText(isStreamingMode: Bool, lastSpeechTime: Date?) {
         if isStreamingMode && !audioTranscriptionService.accumulatedText.isEmpty {
+            guard let model = audioTranscriptionService.accumulatedModel else {
+                // Accumulated text without its pinned model is a bug; never re-read the current model for it.
+                fatalError("AudioSegmentationService: accumulated text has no pinned model: \"\(audioTranscriptionService.accumulatedText)\"")
+            }
             TranscriptionResultHandler.shared.handleTranscriptionResult(
                 audioTranscriptionService.accumulatedText,
+                model: model,
                 recordingStartTime: lastSpeechTime
             )
             audioTranscriptionService.clearAccumulatedText()

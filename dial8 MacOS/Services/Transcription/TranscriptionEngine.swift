@@ -78,8 +78,15 @@ struct TranscriptionModelID: Hashable, Identifiable {
     }
 }
 
+/// A finished transcription and the model pinned when it started; replacements for this text use `model`, never the current setting.
+struct TranscriptionOutput {
+    let text: String
+    let model: TranscriptionModelID
+}
+
 enum TranscriptionEngineError: LocalizedError {
     case whisperNotReady
+    case noWhisperModelSelected
     case unreadableRecording(String)
     case recordingNotFinalized(String, Int)
 
@@ -87,6 +94,8 @@ enum TranscriptionEngineError: LocalizedError {
         switch self {
         case .whisperNotReady:
             return "The Whisper model isn't downloaded or loaded. Download it in Settings, or switch the engine to Needle."
+        case .noWhisperModelSelected:
+            return "There is no Whisper model selected. Choose a Whisper model in Settings, or switch the engine to Needle."
         case .unreadableRecording(let reason):
             return "The recording couldn't be read: \(reason)"
         case .recordingNotFinalized(let name, let bytes):
@@ -100,9 +109,16 @@ enum TranscriptionEngineRouter {
     /// Recordings shorter than this hold no dictation; models hallucinate a short phrase on them.
     static let minimumDuration: TimeInterval = 0.3
 
-    static func transcribe(audioURL: URL, language storedLanguage: String,
-                           completion: @escaping (Result<String, Error>) -> Void) {
-        let engine = TranscriptionEngineKind.current
+    /// Pins the engine and model at this moment; `completion` gets the model with the text so later settings changes cannot alter which rules apply.
+    /// - Parameter defaults: where the engine, model and debug settings are read. Tests inject a `UserDefaults(suiteName:)` suite.
+    static func transcribe(audioURL: URL, language storedLanguage: String, defaults: UserDefaults = .standard,
+                           completion: @escaping (Result<TranscriptionOutput, Error>) -> Void) {
+        let engine = TranscriptionEngineKind.current(defaults: defaults)
+        guard let model = TranscriptionModelID.current(defaults: defaults) else {
+            print("❌ Transcription [\(engine.rawValue)] refused: no Whisper model selected (\(TranscriptionModelID.selectedWhisperModelKey) is empty)")
+            DispatchQueue.main.async { completion(.failure(TranscriptionEngineError.noWhisperModelSelected)) }
+            return
+        }
         let duration: TimeInterval
         let frames: Int64
         do {
@@ -111,23 +127,23 @@ enum TranscriptionEngineRouter {
             DispatchQueue.main.async { completion(.failure(error)) }
             return
         }
-        let kept = keepRecordingIfEnabled(audioURL, engine: engine)
+        let kept = keepRecordingIfEnabled(audioURL, engine: engine, defaults: defaults)
         let report: (Result<String, Error>) -> Void = { result in
             let outcome: String
             switch result {
             case .success(let text): outcome = "\"\(text)\""
             case .failure(let error): outcome = "error: \(error.localizedDescription)"
             }
-            print(String(format: "🎧 Transcription [%@] %.2f s, %lld frames%@ → %@", engine.rawValue, duration, frames,
+            print(String(format: "🎧 Transcription [%@ · %@] %.2f s, %lld frames%@ → %@", engine.rawValue, model.key, duration, frames,
                          kept.map { ", kept at \($0.path)" } ?? "", outcome))
-            completion(result)
+            completion(result.map { TranscriptionOutput(text: $0, model: model) })
         }
         guard duration >= minimumDuration else {
             print(String(format: "🎧 Skipping %.2f s recording: shorter than %.1f s", duration, minimumDuration))
             DispatchQueue.main.async { report(.success("")) }
             return
         }
-        route(engine: engine, audioURL: audioURL, language: storedLanguage, completion: report)
+        route(engine: engine, audioURL: audioURL, language: storedLanguage, defaults: defaults, completion: report)
     }
 
     /// Duration and frame count, throwing when the file is unreadable or was never finalized.
@@ -147,8 +163,8 @@ enum TranscriptionEngineRouter {
     }
 
     /// Debug aid: copies each recording to ~/Library/Caches/Dial8/recordings when the setting is on.
-    private static func keepRecordingIfEnabled(_ url: URL, engine: TranscriptionEngineKind) -> URL? {
-        guard UserDefaults.standard.bool(forKey: TranscriptionEngineKind.keepRecordingsKey),
+    private static func keepRecordingIfEnabled(_ url: URL, engine: TranscriptionEngineKind, defaults: UserDefaults) -> URL? {
+        guard defaults.bool(forKey: TranscriptionEngineKind.keepRecordingsKey),
               let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         let folder = caches.appendingPathComponent("Dial8/recordings", isDirectory: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -163,7 +179,7 @@ enum TranscriptionEngineRouter {
         }
     }
 
-    private static func route(engine: TranscriptionEngineKind, audioURL: URL, language storedLanguage: String,
+    private static func route(engine: TranscriptionEngineKind, audioURL: URL, language storedLanguage: String, defaults: UserDefaults,
                               completion: @escaping (Result<String, Error>) -> Void) {
         switch engine {
         case .whisper:
@@ -184,7 +200,7 @@ enum TranscriptionEngineRouter {
                 return
             }
             NeedleEngine.shared.transcribe(audioURL: audioURL, language: language,
-                                           keywords: needleKeywords(), completion: completion)
+                                           keywords: needleKeywords(defaults: defaults), completion: completion)
         }
     }
 

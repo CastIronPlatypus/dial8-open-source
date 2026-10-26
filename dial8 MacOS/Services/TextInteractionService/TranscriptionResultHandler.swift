@@ -4,12 +4,30 @@ class TranscriptionResultHandler {
     static let shared = TranscriptionResultHandler()
     
     
-    // Block mode text accumulation
-    private var accumulatedText: String = ""
+    // Block mode text accumulation; each segment keeps the model pinned when it was transcribed
+    private var accumulatedSegments: [(text: String, model: TranscriptionModelID)] = []
+    private var accumulatedText: String { accumulatedSegments.map(\.text).joined(separator: " ") }
     private var isBlockMode: Bool = false
     private let textFormatter = TextFormatter()
+    private let defaults: UserDefaults
+    private let replacementService: TextReplacementService
+    private let insert: (String, Bool) -> Void
     
-    private init() {}
+    private convenience init() {
+        self.init(defaults: .standard, replacements: .shared) { text, isTemporary in
+            TranscriptionResultHandler.insertForReal(text, isTemporary: isTemporary)
+        }
+    }
+    
+    /// - Parameters:
+    ///   - defaults: where the cleaning, punctuation and language settings are read.
+    ///   - replacements: the store whose rules are applied.
+    ///   - insert: receives the final processed text; `shared` types it into the focused app. Tests capture it instead, so no keystrokes are sent.
+    init(defaults: UserDefaults, replacements: TextReplacementService, insert: @escaping (String, Bool) -> Void) {
+        self.defaults = defaults
+        self.replacementService = replacements
+        self.insert = insert
+    }
     
     private let queue = DispatchQueue(label: "com.dial8.transcriptionHandler")
     
@@ -20,10 +38,10 @@ class TranscriptionResultHandler {
         print("📝 TranscriptionResultHandler: Block mode set to \(blockMode)")
         
         // Clear accumulated text when switching modes
-        if !blockMode && !accumulatedText.isEmpty {
+        if !blockMode && !accumulatedSegments.isEmpty {
             // If switching from block to streaming mode, insert accumulated text
             insertAccumulatedText(accumulatedText)
-            accumulatedText = ""
+            accumulatedSegments = []
         }
     }
     
@@ -34,23 +52,13 @@ class TranscriptionResultHandler {
     
     /// Clear accumulated text
     func clearAccumulatedText() {
-        accumulatedText = ""
+        accumulatedSegments = []
         print("📝 TranscriptionResultHandler: Cleared accumulated text")
-    }
-    
-    /// Interim: applies the rules checked for `TranscriptionModelID.current`; skips them loudly when no model is selected.
-    // TODO(rm-model-pinned-pipeline): replace with the pinned model carried from TranscriptionEngineRouter.transcribe.
-    private func applyReplacementsForCurrentModel(to text: String) -> String {
-        guard let model = TranscriptionModelID.current else {
-            print("❌ TranscriptionResultHandler: no transcription model selected (Whisper with no size); text replacements SKIPPED for \"\(text)\"")
-            return text
-        }
-        return TextReplacementService.shared.applyReplacements(to: text, for: model)
     }
     
     /// Insert accumulated text and clear buffer
     func flushAccumulatedText() {
-        if !accumulatedText.isEmpty {
+        if !accumulatedSegments.isEmpty {
             // Clean the accumulated text before inserting
             Task {
                 await cleanAndInsertAccumulatedText()
@@ -59,9 +67,9 @@ class TranscriptionResultHandler {
     }
     
     /// Clean text using Foundation Models and insert it (for streaming mode)
-    private func cleanAndInsertText(_ text: String, isTemporary: Bool) async {
+    private func cleanAndInsertText(_ text: String, model: TranscriptionModelID, isTemporary: Bool) async {
         // Check if cleaning is enabled in settings
-        let cleaningEnabled = UserDefaults.standard.bool(forKey: "enableTranscriptionCleaning")
+        let cleaningEnabled = self.defaults.bool(forKey: "enableTranscriptionCleaning")
         
         if cleaningEnabled && TranscriptionCleaner.shared.isAvailable() && !text.isEmpty {
             do {
@@ -73,16 +81,14 @@ class TranscriptionResultHandler {
                 
                 await MainActor.run {
                     // Apply text replacements after AI cleaning but before insertion
-                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                    let processedText = self.applyReplacementsForCurrentModel(to: cleanedText)
+                    let processedText = self.replacementService.applyReplacements(to: cleanedText, for: model)
                     self.handleTranscriptionInsertion(processedText, isTemporary: isTemporary)
                 }
             } catch {
                 print("⚠️ TranscriptionResultHandler: Cleaning failed, using original text")
                 await MainActor.run {
                     // Apply text replacements even when cleaning fails
-                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                    let processedText = self.applyReplacementsForCurrentModel(to: text)
+                    let processedText = self.replacementService.applyReplacements(to: text, for: model)
                     self.handleTranscriptionInsertion(processedText, isTemporary: isTemporary)
                 }
             }
@@ -92,14 +98,13 @@ class TranscriptionResultHandler {
                 var processedText = text
                 
                 // Apply auto-punctuation if enabled and this is final text
-                let autoPunctuationEnabled = UserDefaults.standard.bool(forKey: "enableAutoPunctuation")
+                let autoPunctuationEnabled = self.defaults.bool(forKey: "enableAutoPunctuation")
                 if autoPunctuationEnabled && !isTemporary {
                     processedText = self.textFormatter.autoPunctuate(processedText)
                 }
                 
                 // Apply text replacements
-                // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                processedText = self.applyReplacementsForCurrentModel(to: processedText)
+                processedText = self.replacementService.applyReplacements(to: processedText, for: model)
                 self.handleTranscriptionInsertion(processedText, isTemporary: isTemporary)
             }
         }
@@ -107,11 +112,26 @@ class TranscriptionResultHandler {
     
     /// Clean accumulated text using Foundation Models and insert it
     private func cleanAndInsertAccumulatedText() async {
-        let textToClean = accumulatedText
-        accumulatedText = ""
+        let segments = accumulatedSegments
+        accumulatedSegments = []
+        // One model for the whole block: replacements run after cleaning, as in streaming mode.
+        // Segments from different models (the engine changed mid-dictation) each get their own model's rules first, and no rules run after cleaning.
+        let models = Set(segments.map(\.model))
+        let blockModel: TranscriptionModelID? = models.count == 1 ? models.first : nil
+        let textToClean: String
+        if let blockModel {
+            textToClean = segments.map(\.text).joined(separator: " ")
+            print("📝 TranscriptionResultHandler: Flushing \(segments.count) segment(s) pinned to \(blockModel.key)")
+        } else {
+            print("⚠️ TranscriptionResultHandler: Block mixes models \(models.map(\.key).sorted()); applying each segment's rules to that segment before cleaning")
+            textToClean = segments.map { self.replacementService.applyReplacements(to: $0.text, for: $0.model) }.joined(separator: " ")
+        }
+        let applyBlockRules: (String) -> String = { text in
+            blockModel.map { self.replacementService.applyReplacements(to: text, for: $0) } ?? text
+        }
         
         // Check if cleaning is enabled in settings
-        let cleaningEnabled = UserDefaults.standard.bool(forKey: "enableTranscriptionCleaning")
+        let cleaningEnabled = self.defaults.bool(forKey: "enableTranscriptionCleaning")
         
         if cleaningEnabled && TranscriptionCleaner.shared.isAvailable() {
             do {
@@ -123,16 +143,14 @@ class TranscriptionResultHandler {
                 
                 await MainActor.run {
                     // Apply text replacements after AI cleaning but before insertion
-                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                    let processedText = self.applyReplacementsForCurrentModel(to: cleanedText)
+                    let processedText = applyBlockRules(cleanedText)
                     self.insertAccumulatedText(processedText)
                 }
             } catch {
                 print("⚠️ TranscriptionResultHandler: Cleaning failed, using original text")
                 await MainActor.run {
                     // Apply text replacements even when cleaning fails
-                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                    let processedText = self.applyReplacementsForCurrentModel(to: textToClean)
+                    let processedText = applyBlockRules(textToClean)
                     self.insertAccumulatedText(processedText)
                 }
             }
@@ -142,14 +160,13 @@ class TranscriptionResultHandler {
                 var processedText = textToClean
                 
                 // Apply auto-punctuation if enabled
-                let autoPunctuationEnabled = UserDefaults.standard.bool(forKey: "enableAutoPunctuation")
+                let autoPunctuationEnabled = self.defaults.bool(forKey: "enableAutoPunctuation")
                 if autoPunctuationEnabled {
                     processedText = self.textFormatter.autoPunctuate(processedText)
                 }
                 
                 // Apply text replacements when cleaning is disabled
-                // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                processedText = self.applyReplacementsForCurrentModel(to: processedText)
+                processedText = applyBlockRules(processedText)
                 self.insertAccumulatedText(processedText)
             }
         }
@@ -160,10 +177,11 @@ class TranscriptionResultHandler {
     /// Handles transcription for streaming mode
     /// - Parameters:
     ///   - transcription: The transcription text
+    ///   - model: The model pinned when this text's transcription started; its rules are the ones applied
     ///   - recordingStartTime: When the recording started
     ///   - isTemporary: Whether this is a temporary transcription that might be replaced
-    func handleTranscriptionResult(_ transcription: String, recordingStartTime: Date?, isTemporary: Bool = false) {
-        print("🔤 TranscriptionResultHandler: Processing \(isTemporary ? "temporary" : "final") text: \"\(transcription)\"")
+    func handleTranscriptionResult(_ transcription: String, model: TranscriptionModelID, recordingStartTime: Date?, isTemporary: Bool = false) {
+        print("🔤 TranscriptionResultHandler: Processing \(isTemporary ? "temporary" : "final") text [\(model.key)]: \"\(transcription)\"")
         
         queue.async { [weak self] in
             guard let self = self else { return }
@@ -171,27 +189,21 @@ class TranscriptionResultHandler {
             // Handle text insertion based on mode
             if self.isBlockMode && !isTemporary {
                     // In block mode, accumulate final text instead of inserting immediately
-                    let textToAdd = transcription
-                    if self.accumulatedText.isEmpty {
-                        self.accumulatedText = textToAdd
-                    } else {
-                        self.accumulatedText += " " + textToAdd
-                    }
+                    self.accumulatedSegments.append((text: transcription, model: model))
                     print("📝 TranscriptionResultHandler: Accumulated text in block mode: \"\(self.accumulatedText)\"")
                 } else if !self.isBlockMode {
                     // In streaming mode, clean and insert text
                     if !isTemporary {
                         // For final text in streaming mode, apply cleaning
                         Task {
-                            await self.cleanAndInsertText(transcription, isTemporary: false)
+                            await self.cleanAndInsertText(transcription, model: model, isTemporary: false)
                         }
                     } else {
                         // For temporary text, insert without cleaning to maintain responsiveness
                         DispatchQueue.main.async {
                             print("📲 TranscriptionResultHandler: Inserting temporary text: \"\(transcription)\"")
                             // Apply text replacements to temporary text for immediate feedback
-                            // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
-                            let processedText = self.applyReplacementsForCurrentModel(to: transcription)
+                            let processedText = self.replacementService.applyReplacements(to: transcription, for: model)
                             self.handleTranscriptionInsertion(processedText, isTemporary: true)
                         }
                     }
@@ -217,7 +229,11 @@ class TranscriptionResultHandler {
     /// Helper method to handle text insertion
     private func handleTranscriptionInsertion(_ text: String, isTemporary: Bool = false) {
         print("📝 Inserting \(isTemporary ? "temporary" : "final") text: \"\(text)\"")
-        
+        insert(text, isTemporary)
+    }
+    
+    /// Types the text into the focused app and records final text in history.
+    private static func insertForReal(_ text: String, isTemporary: Bool) {
         // Get the current language from UserDefaults
         let language = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "auto"
 

@@ -124,19 +124,23 @@ class TextReplacementService: ObservableObject {
         
         var processedText = text
         let enabledReplacements = replacements(for: model).filter { $0.enabled }
+        var fired: [String] = []
         
         // Apply each replacement
         for replacement in enabledReplacements {
             // Apply each trigger text for this replacement
             for triggerText in replacement.triggerTexts {
+                let before = processedText
                 processedText = processedText.replacingOccurrences(
                     of: triggerText, 
                     with: replacement.replacement,
                     options: .caseInsensitive
                 )
+                if processedText != before { fired.append("\(triggerText) → \(replacement.replacement)") }
             }
         }
         
+        print("🔁 Replacements [\(model.key)] \(enabledReplacements.count) rule(s) checked, fired: \(fired.isEmpty ? "none" : fired.joined(separator: ", "))")
         return processedText
     }
     
