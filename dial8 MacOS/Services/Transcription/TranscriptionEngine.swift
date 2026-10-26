@@ -217,3 +217,15 @@ enum TranscriptionEngineRouter {
             .filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
+
+extension TranscriptionEngineRouter {
+    /// Returns only after the engine has finished with `audioURL`. The callback version above stays the single
+    /// implementation; this wrapper exists so callers can wait for it instead of racing it.
+    static func transcribe(audioURL: URL, language: String, defaults: UserDefaults = .standard) async throws -> TranscriptionOutput {
+        try await withCheckedThrowingContinuation { continuation in
+            transcribe(audioURL: audioURL, language: language, defaults: defaults) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+}

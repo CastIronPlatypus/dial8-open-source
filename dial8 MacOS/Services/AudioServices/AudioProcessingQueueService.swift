@@ -14,13 +14,15 @@ class AudioProcessingQueueService: ObservableObject {
     // Dependencies
     private let audioTranscriptionService: AudioTranscriptionService
     private let whisperManager: WhisperManager
+    private let defaults: UserDefaults
     
     // State
     @Published private(set) var queueLength: Int = 0
     
-    init(audioTranscriptionService: AudioTranscriptionService, whisperManager: WhisperManager = WhisperManager.shared) {
+    init(audioTranscriptionService: AudioTranscriptionService, whisperManager: WhisperManager = WhisperManager.shared, defaults: UserDefaults = .standard) {
         self.audioTranscriptionService = audioTranscriptionService
         self.whisperManager = whisperManager
+        self.defaults = defaults
         
         // Set up notification observer for audio segments ready for processing
         NotificationCenter.default.addObserver(
@@ -72,9 +74,9 @@ class AudioProcessingQueueService: ObservableObject {
     }
     
     private func processWithSelectedEngine(audioURL: URL, timestamp: Date) {
-        let selectedLanguage = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "auto"
+        let selectedLanguage = defaults.string(forKey: "selectedLanguage") ?? "auto"
         
-        TranscriptionEngineRouter.transcribe(audioURL: audioURL, language: selectedLanguage) { [weak self] result in
+        TranscriptionEngineRouter.transcribe(audioURL: audioURL, language: selectedLanguage, defaults: defaults) { [weak self] result in
             guard let self = self else { return }
             
             // Clean up immediately after getting result

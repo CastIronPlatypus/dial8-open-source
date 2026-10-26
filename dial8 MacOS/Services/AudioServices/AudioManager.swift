@@ -91,6 +91,9 @@ class AudioManager: ObservableObject {
     
     // Other properties
     private var isConfigurationPending = false
+    
+    // Block mode: finalized recordings of the current key press (device-change rebinds can split one press into several)
+    private var blockModeRecordings: [URL] = []
     private(set) var isInitialized = false
     
     // Retry tracking for engine startup failures
@@ -357,20 +360,24 @@ class AudioManager: ObservableObject {
         recordingService.stopRecording { [weak self] finalFileURL in
             guard let self = self else { return }
             
-            // If there's a final file, add it to the processing queue
-            if let finalFileURL = finalFileURL {
+            if !self.isStreamingMode {
+                // Block mode: every recording of this key press is finalized now. Transcribe, finish and insert them
+                // as one awaited sequence, so no step can run before the one it depends on.
+                let recordings = self.blockModeRecordings + [finalFileURL].compactMap { $0 }
+                self.blockModeRecordings = []
+                let language = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "auto"
+                print("📝 Block mode: finishing \(recordings.count) recording(s)")
+                Task {
+                    await BlockModeFinisher.finish(recordings: recordings, language: language)
+                }
+            } else if let finalFileURL = finalFileURL {
+                // Streaming mode: the final segment joins the processing queue
                 print("📝 Adding final audio segment to processing queue")
                 let finalTimestamp = self.speechDetectionService.getLastSpeechTime() ?? Date()
                 self.audioProcessingQueueService.addToProcessingQueue(
                     audioURL: finalFileURL,
                     timestamp: finalTimestamp
                 )
-            }
-            
-            // For block mode, wait a bit for processing to complete, then flush
-            if !self.isStreamingMode {
-                // Monitor the queue and flush when it's empty
-                self.monitorQueueAndFlushWhenComplete()
             }
             
             // Use segmentation service to handle accumulated text
@@ -399,6 +406,10 @@ class AudioManager: ObservableObject {
         guard isRecording else { return }
         
         print("⏹️ Stopping recording and discarding audio...")
+        
+        // Discarding also drops any block-mode segments already finalized for this key press
+        blockModeRecordings.forEach { try? FileManager.default.removeItem(at: $0) }
+        blockModeRecordings = []
         
         // Set the stopping flag immediately to prevent new speech detection events
         self.isStoppingRecording = true
@@ -624,11 +635,16 @@ class AudioManager: ObservableObject {
         print("AudioManager: Rebinding active recording because \(reason)")
 
         if let currentSegmentURL = recordingService.startNewAudioSegment() {
-            let segmentTimestamp = self.speechDetectionService.getLastSpeechTime() ?? Date()
-            audioProcessingQueueService.addToProcessingQueue(
-                audioURL: currentSegmentURL,
-                timestamp: segmentTimestamp
-            )
+            if isStreamingMode {
+                let segmentTimestamp = self.speechDetectionService.getLastSpeechTime() ?? Date()
+                audioProcessingQueueService.addToProcessingQueue(
+                    audioURL: currentSegmentURL,
+                    timestamp: segmentTimestamp
+                )
+            } else {
+                // Block mode keeps the finalized segment for the key press's single awaited finish
+                blockModeRecordings.append(currentSegmentURL)
+            }
         }
 
         speechDetectionService.stopSpeechDetection()
@@ -738,33 +754,6 @@ class AudioManager: ObservableObject {
             self.cursorLoaderIndicator?.hide()
             self.cursorLoaderIndicator = nil
             print("All cursor loader indicators hidden and released")
-        }
-    }
-    
-    // MARK: - Queue Monitoring for Block Mode
-    
-    private func monitorQueueAndFlushWhenComplete() {
-        // Check queue status every 100ms
-        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
-            guard let self = self else {
-                timer.invalidate()
-                return
-            }
-            
-            // Check if the processing queue is empty
-            if self.audioProcessingQueueService.queueLength == 0 {
-                print("📝 Block mode: Processing queue is empty, flushing accumulated text")
-                
-                // Stop the timer
-                timer.invalidate()
-                
-                // Flush the accumulated text
-                DispatchQueue.main.async {
-                    TranscriptionResultHandler.shared.flushAccumulatedText()
-                }
-            } else {
-                print("📝 Block mode: Waiting for queue to process \(self.audioProcessingQueueService.queueLength) items")
-            }
         }
     }
     

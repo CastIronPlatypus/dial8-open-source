@@ -114,14 +114,21 @@ class TranscriptionResultHandler {
     private func cleanAndInsertAccumulatedText() async {
         let segments = accumulatedSegments
         accumulatedSegments = []
-        // One model for the whole block: replacements run after cleaning, as in streaming mode.
-        // Segments from different models (the engine changed mid-dictation) each get their own model's rules first, and no rules run after cleaning.
+        let processedText = await finishBlock(segments)
+        insertAccumulatedText(processedText)
+        print("📝 TranscriptionResultHandler: Flushed accumulated text")
+    }
+    
+    /// Cleaning, auto-punctuation and the pinned model's replacements for one block of text. Returns only when all of it is done.
+    /// One model for the whole block: replacements run after cleaning, as in streaming mode.
+    /// Segments from different models (the engine changed mid-dictation) each get their own model's rules first, and no rules run after cleaning.
+    func finishBlock(_ segments: [(text: String, model: TranscriptionModelID)]) async -> String {
         let models = Set(segments.map(\.model))
         let blockModel: TranscriptionModelID? = models.count == 1 ? models.first : nil
         let textToClean: String
         if let blockModel {
             textToClean = segments.map(\.text).joined(separator: " ")
-            print("📝 TranscriptionResultHandler: Flushing \(segments.count) segment(s) pinned to \(blockModel.key)")
+            print("📝 TranscriptionResultHandler: Finishing \(segments.count) segment(s) pinned to \(blockModel.key)")
         } else {
             print("⚠️ TranscriptionResultHandler: Block mixes models \(models.map(\.key).sorted()); applying each segment's rules to that segment before cleaning")
             textToClean = segments.map { self.replacementService.applyReplacements(to: $0.text, for: $0.model) }.joined(separator: " ")
@@ -140,38 +147,32 @@ class TranscriptionResultHandler {
                 let cleanedText = try await TranscriptionCleaner.shared.cleanTranscription(textToClean)
                 print("✨ Cleaned text: \"\(cleanedText)\"")
                 print("✅ TranscriptionResultHandler: Text cleaned successfully")
-                
-                await MainActor.run {
-                    // Apply text replacements after AI cleaning but before insertion
-                    let processedText = applyBlockRules(cleanedText)
-                    self.insertAccumulatedText(processedText)
-                }
+                // Apply text replacements after AI cleaning but before insertion
+                return applyBlockRules(cleanedText)
             } catch {
                 print("⚠️ TranscriptionResultHandler: Cleaning failed, using original text")
-                await MainActor.run {
-                    // Apply text replacements even when cleaning fails
-                    let processedText = applyBlockRules(textToClean)
-                    self.insertAccumulatedText(processedText)
-                }
-            }
-        } else {
-            // If cleaning is disabled or unavailable, use original text
-            await MainActor.run {
-                var processedText = textToClean
-                
-                // Apply auto-punctuation if enabled
-                let autoPunctuationEnabled = self.defaults.bool(forKey: "enableAutoPunctuation")
-                if autoPunctuationEnabled {
-                    processedText = self.textFormatter.autoPunctuate(processedText)
-                }
-                
-                // Apply text replacements when cleaning is disabled
-                processedText = applyBlockRules(processedText)
-                self.insertAccumulatedText(processedText)
+                // Apply text replacements even when cleaning fails
+                return applyBlockRules(textToClean)
             }
         }
         
-        print("📝 TranscriptionResultHandler: Flushed accumulated text")
+        // If cleaning is disabled or unavailable, use original text
+        var processedText = textToClean
+        
+        // Apply auto-punctuation if enabled
+        if self.defaults.bool(forKey: "enableAutoPunctuation") {
+            processedText = self.textFormatter.autoPunctuate(processedText)
+        }
+        
+        // Apply text replacements when cleaning is disabled
+        return applyBlockRules(processedText)
+    }
+    
+    /// Inserts final text and resets the insertion tracking; returns once both have happened on the main actor.
+    @MainActor
+    func insertFinal(_ text: String) {
+        handleTranscriptionInsertion(text, isTemporary: false)
+        TextInsertionService.shared.resetTextTrackingState()
     }
     
     /// Handles transcription for streaming mode
