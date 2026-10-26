@@ -65,11 +65,13 @@ class TextReplacementService: ObservableObject {
     @Published var replacements: [TextReplacement] = []
     @Published var isEnabled: Bool = true
     
-    private let userDefaults = UserDefaults.standard
+    private let userDefaults: UserDefaults
     private let replacementsKey = "textReplacements"
     private let enabledKey = "textReplacementsEnabled"
     
-    private init() {
+    /// - Parameter defaults: the store every read and write goes through. `shared` uses `.standard`; tests inject a `UserDefaults(suiteName:)` suite.
+    init(defaults: UserDefaults = .standard) {
+        self.userDefaults = defaults
         loadReplacements()
         isEnabled = userDefaults.bool(forKey: enabledKey)
     }
