@@ -1,11 +1,76 @@
 import SwiftUI
 import Foundation
 
+/// The per-model checkbox columns (D2): titles, the active-model mark, and how a toggle becomes a model set.
+enum ModelColumns {
+    static let width: CGFloat = 64
+
+    /// Short column title for a model.
+    static func title(for model: TranscriptionModelID) -> String {
+        switch model {
+        case .needle: return "Needle"
+        case .whisperSmall: return "Small"
+        case .whisperLargeV3: return "Large V3"
+        case .whisperLargeV3Turbo: return "Turbo"
+        default: return model.displayName
+        }
+    }
+
+    /// Models a new rule starts with: the active model, or every model when none is active.
+    static func defaultModels(active: TranscriptionModelID?) -> Set<String> {
+        active.map { [$0.key] } ?? Set(TranscriptionModelID.all.map(\.key))
+    }
+
+    /// `models` with `model` checked or unchecked.
+    static func toggled(_ models: Set<String>, _ model: TranscriptionModelID, on: Bool) -> Set<String> {
+        var result = models
+        if on { result.insert(model.key) } else { result.remove(model.key) }
+        return result
+    }
+}
+
+/// Column titles aligned over each row's checkboxes; the active model's title is marked.
+struct ModelColumnsHeader: View {
+    let activeModel: TranscriptionModelID?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(TranscriptionModelID.all) { model in
+                let isActive = model == activeModel
+                HStack(spacing: 3) {
+                    if isActive {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    Text(ModelColumns.title(for: model))
+                        .font(.system(size: 11, weight: isActive ? .bold : .medium))
+                        .lineLimit(1)
+                }
+                .foregroundColor(isActive ? .accentColor : .secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(isActive ? Color.accentColor.opacity(0.12) : Color.clear)
+                .cornerRadius(4)
+                .frame(width: ModelColumns.width)
+                .help(isActive ? "\(model.displayName) (active model)" : model.displayName)
+            }
+        }
+    }
+}
+
 struct TextReplacementsView: View {
     @StateObject private var replacementService = TextReplacementService.shared
     @State private var showingAddSheet = false
     @State private var editingReplacement: TextReplacement? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(TranscriptionEngineKind.defaultsKey) private var engineSetting: String = ""
+    @AppStorage(TranscriptionModelID.selectedWhisperModelKey) private var whisperSizeSetting: String = ""
+    
+    /// Re-read whenever the engine or Whisper size changes (the @AppStorage properties trigger the redraw).
+    private var activeModel: TranscriptionModelID? {
+        _ = (engineSetting, whisperSizeSetting)
+        return TranscriptionModelID.current
+    }
     
     private var mainBackgroundColor: Color {
         colorScheme == .dark ? Color.black.opacity(0.3) : Color.white
@@ -80,10 +145,21 @@ struct TextReplacementsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
                 } else {
+                    HStack(spacing: 16) {
+                        Spacer()
+                        ModelColumnsHeader(activeModel: activeModel)
+                        // Matches the width of each row's edit/delete buttons.
+                        Color.clear.frame(width: 56, height: 1)
+                    }
+                    .padding(.horizontal, 16)
+                    
                     LazyVStack(spacing: 12) {
                         ForEach(replacementService.replacements) { replacement in
                             ReplacementRow(
                                 replacement: replacement,
+                                onToggleModel: { model, on in
+                                    replacementService.setModel(model, enabled: on, for: replacement.id)
+                                },
                                 onEdit: { editingReplacement = replacement },
                                 onDelete: { replacementService.removeReplacement(replacement) }
                             )
@@ -100,12 +176,12 @@ struct TextReplacementsView: View {
         )
         .cornerRadius(12)
         .sheet(isPresented: $showingAddSheet) {
-            ReplacementEditSheet(replacement: nil) { newReplacement in
+            ReplacementEditSheet(replacement: nil, activeModel: activeModel) { newReplacement in
                 replacementService.addReplacement(newReplacement)
             }
         }
         .sheet(item: $editingReplacement) { replacement in
-            ReplacementEditSheet(replacement: replacement) { updatedReplacement in
+            ReplacementEditSheet(replacement: replacement, activeModel: activeModel) { updatedReplacement in
                 replacementService.updateReplacement(updatedReplacement)
             }
         }
@@ -114,6 +190,7 @@ struct TextReplacementsView: View {
 
 struct ReplacementRow: View {
     let replacement: TextReplacement
+    let onToggleModel: (TranscriptionModelID, Bool) -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -163,6 +240,20 @@ struct ReplacementRow: View {
             
             Spacer()
             
+            // One checkbox per model, under the column headers; always editable (D2)
+            HStack(spacing: 0) {
+                ForEach(TranscriptionModelID.all) { model in
+                    Toggle("", isOn: Binding(
+                        get: { replacement.models?.contains(model.key) == true },
+                        set: { onToggleModel(model, $0) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .help(model.displayName)
+                    .frame(width: ModelColumns.width)
+                }
+            }
+            
             // Action buttons
             HStack(spacing: 8) {
                 Button(action: onEdit) {
@@ -209,9 +300,11 @@ struct ReplacementRow: View {
 
 struct ReplacementEditSheet: View {
     let replacement: TextReplacement? // nil for new replacement
+    let activeModel: TranscriptionModelID?
     let onSave: (TextReplacement) -> Void
     
     @State private var triggerTexts: [String] = [""]
+    @State private var models: Set<String> = []
     @State private var replacementText: String = ""
     @FocusState private var focusedField: FocusedField?
     @Environment(\.dismiss) private var dismiss
@@ -354,6 +447,39 @@ struct ReplacementEditSheet: View {
                             .stroke(sectionBorderColor, lineWidth: 1)
                     )
                     .cornerRadius(10)
+                    
+                    // Models Section
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Models")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.primary)
+                            Text("The transcription models this replacement applies to")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                        
+                        HStack(spacing: 16) {
+                            ForEach(TranscriptionModelID.all) { model in
+                                Toggle(isOn: Binding(
+                                    get: { models.contains(model.key) },
+                                    set: { models = ModelColumns.toggled(models, model, on: $0) }
+                                )) {
+                                    Text(model == activeModel ? "\(ModelColumns.title(for: model)) (active)" : ModelColumns.title(for: model))
+                                        .font(.system(size: 13, weight: model == activeModel ? .semibold : .regular))
+                                }
+                                .toggleStyle(.checkbox)
+                                .help(model.displayName)
+                            }
+                        }
+                    }
+                    .padding(20)
+                    .background(sectionBackgroundColor)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(sectionBorderColor, lineWidth: 1)
+                    )
+                    .cornerRadius(10)
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 24)
@@ -395,7 +521,7 @@ struct ReplacementEditSheet: View {
             }
             .background(colorScheme == .dark ? Color.black.opacity(0.02) : Color.white.opacity(0.8))
         }
-        .frame(width: 540, height: 560)
+        .frame(width: 540, height: 660)
         .background(mainBackgroundColor)
         .cornerRadius(12)
         .shadow(color: Color.black.opacity(0.15), radius: 20, x: 0, y: 8)
@@ -404,6 +530,9 @@ struct ReplacementEditSheet: View {
                 // Editing existing replacement
                 triggerTexts = replacement.triggerTexts.isEmpty ? [""] : replacement.triggerTexts
                 replacementText = replacement.replacement
+                models = replacement.models ?? []
+            } else {
+                models = ModelColumns.defaultModels(active: activeModel)
             }
             
             // Auto-focus the first trigger text field when the sheet opens
@@ -449,15 +578,14 @@ struct ReplacementEditSheet: View {
                 triggerTexts: cleanedTriggerTexts,
                 replacement: cleanedReplacementText,
                 enabled: existingReplacement.enabled,
-                models: existingReplacement.models
+                models: models
             )
         } else {
             // Create new replacement
             newReplacement = TextReplacement(
                 triggerTexts: cleanedTriggerTexts,
                 replacement: cleanedReplacementText,
-                // Until the checkbox UI (rm-model-columns-ui): the active model, or every model when none is selected.
-                models: TranscriptionModelID.current.map { [$0.key] } ?? Set(TranscriptionModelID.all.map(\.key))
+                models: models
             )
         }
         
