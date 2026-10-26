@@ -14,6 +14,26 @@ struct WhisperModelSelectionView: View {
     // Add language selection state
     @AppStorage("selectedLanguage") private var selectedLanguage: String = "auto"
     
+    // Transcription engine selection
+    @AppStorage(TranscriptionEngineKind.defaultsKey) private var transcriptionEngine: String = TranscriptionEngineKind.whisper.rawValue
+    @AppStorage(TranscriptionEngineKind.keywordsFromReplacementsKey) private var needleKeywordsFromReplacements = false
+    @AppStorage(TranscriptionEngineKind.keepRecordingsKey) private var keepRecordingsForDebugging = false
+    @ObservedObject private var needleEngine = NeedleEngine.shared
+    
+    private var isNeedle: Bool { transcriptionEngine == TranscriptionEngineKind.needle.rawValue }
+    
+    private var languagesForEngine: [(name: String, code: String)] {
+        isNeedle ? supportedLanguages.filter { $0.code == "auto" || NeedleEngine.supportedLanguages.contains($0.code) } : supportedLanguages
+    }
+    
+    private var needleStatusText: String {
+        switch needleEngine.state {
+        case .loading: return "Loading…"
+        case .ready: return "Ready"
+        case .failed(let reason): return "Failed: \(reason)"
+        }
+    }
+    
     // Add tone selection state
     @AppStorage("selectedTone") private var selectedTone: String = "professional"
     
@@ -109,7 +129,61 @@ struct WhisperModelSelectionView: View {
             VStack(alignment: .leading, spacing: 16) {
                     // Voice Control Settings Section
                     VStack(alignment: .leading, spacing: 16) {
+                        // Engine Selection Section
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Image(systemName: "cpu")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(.blue)
+                                Text("Speech to Text Engine")
+                                    .font(.subheadline)
+                                    .fontWeight(.medium)
+                            }
+                            
+                            HStack {
+                                Text("Engine")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Picker("Engine", selection: $transcriptionEngine) {
+                                    ForEach(TranscriptionEngineKind.allCases) { kind in
+                                        Text(kind.displayName).tag(kind.rawValue)
+                                    }
+                                }
+                                .frame(width: 220)
+                            }
+                            
+                            if isNeedle {
+                                HStack {
+                                    Text("Status")
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Text(needleStatusText)
+                                        .font(.caption)
+                                        .foregroundColor(needleEngine.isReady ? .secondary : .red)
+                                        .lineLimit(3)
+                                }
+                                
+                                Toggle("Bias recognition toward my text-replacement words", isOn: $needleKeywordsFromReplacements)
+                                    .font(.subheadline)
+                                Text("Sends the \"replace with\" text of your enabled text replacements to Needle as words to listen for.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            
+                            Toggle("Keep recordings for debugging", isOn: $keepRecordingsForDebugging)
+                                .font(.subheadline)
+                            Text("Saves a copy of each recording to ~/Library/Caches/Dial8/recordings and logs its length and result.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding()
+                        .background(colorScheme == .dark ? Color.white.opacity(0.05) : Color(NSColor.controlBackgroundColor))
+                        .cornerRadius(8)
+                        
                         // Model Management Section
+                        if !isNeedle {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 Image(systemName: "waveform")
@@ -278,6 +352,7 @@ struct WhisperModelSelectionView: View {
                         .padding()
                         .background(colorScheme == .dark ? Color.white.opacity(0.05) : Color(NSColor.controlBackgroundColor))
                         .cornerRadius(8)
+                        }
                         
                         Divider()
                         
@@ -292,7 +367,7 @@ struct WhisperModelSelectionView: View {
                                     .foregroundColor(.secondary)
                                 Spacer()
                                 Picker("Language", selection: $selectedLanguage) {
-                                    ForEach(supportedLanguages, id: \.code) { language in
+                                    ForEach(languagesForEngine, id: \.code) { language in
                                         Text(language.name)
                                             .tag(language.code)
                                     }

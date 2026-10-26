@@ -17,7 +17,7 @@ class AudioTranscriptionService: ObservableObject {
     private let whisperManager = WhisperManager.shared
     
     // Current language selection
-    private var selectedLanguage: String = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "english"
+    private var selectedLanguage: String = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "auto"
     
     private init() {
         // Force useLocalWhisperModel to always be true
@@ -26,6 +26,8 @@ class AudioTranscriptionService: ObservableObject {
         
         // Start the setup of WhisperManager
         WhisperManager.shared.startSetup()
+        // Start loading the bundled Needle model so it is ready before the first dictation
+        _ = NeedleEngine.shared
         
         // Observe changes to the 'useLocalWhisperModel' key in UserDefaults
         NotificationCenter.default.addObserver(
@@ -111,27 +113,17 @@ class AudioTranscriptionService: ObservableObject {
     func processCurrentAudioFile(at fileURL: URL, mode: RecordingMode) {
         let audioFileURL = fileURL
         
-        print("Processing audio file...")
-        if useLocalWhisperModel && WhisperManager.shared.isReady {
-            // Use local transcription with selected language
-            let targetLanguage: String = selectedLanguage
-
-            WhisperManager.shared.transcribe(audioURL: audioFileURL, mode: mode, targetLanguage: targetLanguage) { [weak self] result in
-                guard let self = self else { return }
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success(let transcription):
-                        self.handleTranscriptionResult(transcription, recordingStartTime: Date())
-                    case .failure(let error):
-                        print("Transcription error: \(error)")
-                    }
-                    // Clean up the processed file
-                    try? FileManager.default.removeItem(at: audioFileURL)
+        print("Processing audio file with \(TranscriptionEngineKind.current.rawValue)...")
+        TranscriptionEngineRouter.transcribe(audioURL: audioFileURL, language: selectedLanguage) { [weak self] result in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let transcription):
+                    self.handleTranscriptionResult(transcription, recordingStartTime: Date())
+                case .failure(let error):
+                    TranscriptionErrorPresenter.present(error)
                 }
-            }
-        } else {
-            // Use server-based transcription - implementation details moved to AudioProcessingQueueService
-            sendAudioToBackend(fileURL: audioFileURL) {
+                // Clean up the processed file
                 try? FileManager.default.removeItem(at: audioFileURL)
             }
         }

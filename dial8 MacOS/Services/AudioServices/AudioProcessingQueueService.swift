@@ -67,32 +67,14 @@ class AudioProcessingQueueService: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             
-            let useLocalWhisperModel = self.audioTranscriptionService.useLocalWhisperModel
-            
-            if useLocalWhisperModel && self.whisperManager.isReady {
-                self.processWithWhisper(audioURL: audioURL, timestamp: timestamp)
-            } else {
-                self.sendAudioToBackend(fileURL: audioURL) {
-                    // Clean up immediately
-                    try? FileManager.default.removeItem(at: audioURL)
-                    
-                    DispatchQueue.main.async {
-                        self.isCurrentlyProcessing = false
-                        self.processNextInQueue()
-                    }
-                }
-            }
+            self.processWithSelectedEngine(audioURL: audioURL, timestamp: timestamp)
         }
     }
     
-    private func processWithWhisper(audioURL: URL, timestamp: Date) {
-        let selectedLanguage = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "english"
+    private func processWithSelectedEngine(audioURL: URL, timestamp: Date) {
+        let selectedLanguage = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "auto"
         
-        whisperManager.transcribe(
-            audioURL: audioURL,
-            mode: .transcriptionOnly,
-            targetLanguage: selectedLanguage
-        ) { [weak self] result in
+        TranscriptionEngineRouter.transcribe(audioURL: audioURL, language: selectedLanguage) { [weak self] result in
             guard let self = self else { return }
             
             // Clean up immediately after getting result
@@ -103,7 +85,7 @@ class AudioProcessingQueueService: ObservableObject {
                 case .success(let transcription):
                     self.audioTranscriptionService.handleTranscriptionResult(transcription, recordingStartTime: timestamp)
                 case .failure(let error):
-                    print("Transcription error: \(error)")
+                    TranscriptionErrorPresenter.present(error)
                 }
                 
                 // Mark as done and process next
