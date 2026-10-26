@@ -335,29 +335,9 @@ class AudioManager: ObservableObject {
         // Set the stopping flag immediately to prevent new speech detection events
         self.isStoppingRecording = true
         
-        // For block mode, we need to ensure all audio is processed before fully stopping
-        if !isStreamingMode {
-            print("📝 Block mode: Ensuring all audio is processed before stopping")
-            
-            // First, force creation of a new segment to capture any current audio
-            // This must happen BEFORE we stop speech detection or mark recording as false
-            if let currentSegmentURL = recordingService.startNewAudioSegment() {
-                print("📝 Block mode: Adding current segment to processing queue")
-                let segmentTimestamp = self.speechDetectionService.getLastSpeechTime() ?? Date()
-                audioProcessingQueueService.addToProcessingQueue(
-                    audioURL: currentSegmentURL,
-                    timestamp: segmentTimestamp
-                )
-            }
-            
-            // Give a brief moment for any ongoing audio capture to complete
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                self.completeRecordingStop()
-            }
-        } else {
-            // For streaming mode, stop immediately
-            completeRecordingStop()
-        }
+        // Block mode records one file per key press; stopRecording finalizes it before it is queued.
+        // (Rotating to a new segment here used to queue an unfinished file plus a speechless tail.)
+        completeRecordingStop()
     }
     
     private func completeRecordingStop() {

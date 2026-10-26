@@ -1,0 +1,85 @@
+session:
+  id: bug-2026-10-26-needle-you
+  summary: "Needle engine: every dictation transcribes as \"You.\" regardless of spoken content, after silence trimming was added."
+  started: 2026-10-26T11:00:00
+  status: fixed
+
+  target_behavior: "Dictating a sentence with the Needle engine inserts that sentence's words, with no \"You.\" and no trailing \"Thank you.\"."
+  done_when: "Jeff's own captured recordings, replayed through the shipped trim+transcribe code headlessly, give the spoken words; then Jeff dictates in the installed app and the inserted text matches what he said."
+
+steps:
+
+  understand_system:
+    work:
+      findings:
+        - "AudioRecordingService writes recording_<UUID>.wav (LinearPCM, 16 kHz, mono) to FileManager.temporaryDirectory; the processing code deletes it after transcription (AudioTranscriptionService.processCurrentAudioFile)."
+        - "NeedleEngine reads the WAV, NeedleChunkMerger.speechSpan trims it per window with threshold max(0.005, floor*4) in the installed build, then calls needle_transcribe on the trimmed span."
+        - "Before trimming existed, Jeff reported good transcriptions plus a trailing \"Thank you.\"; after the trim build, every result is \"You.\"."
+      theories:
+        - "speechSpan returns a span far shorter than the speech (quiet mic below the 0.005 absolute floor), so Whistle receives a click or a few frames and outputs \"You.\"."
+      disproved: []
+
+  make_it_fail:
+    work:
+      findings:
+        - "Repro: Jeff dictated 'Testing, testing 123. This is a test for UND.' in block mode; Dial8 inserted 'Bye. '. An earlier attempt inserted 'You. '."
+        - "A background copier (scratchpad/capture.sh) saved recording_68A731AC (5.20 s) and recording_781122ED (0.60 s) from that dictation before Dial8 deleted them."
+      theories:
+        - "The speech file and the hallucinated text come from two different segments."
+      disproved: []
+
+  quit_guessing_look:
+    work:
+      findings:
+        - "dbg.out line 73 '🌵 Needle: 0 window(s), 0.00 s → \"\"' is logged BEFORE line 79 'Stopped previous audio segment recording', so Needle read the 5.2 s file while its recorder was still open."
+        - "xxd of the captured file shows RIFF size 0x0ff8 and 'data' chunk size 0: AVAudioRecorder only fills in the WAV sizes on stop(), so AVAudioFile sees 0 frames."
+        - "Line 96 'Needle: 1 window(s) → you' / line 211 '→ Bye.' come from the 0.60 s tail segment recorded after key release."
+      theories:
+        - "Block-mode stop hands the main segment to the queue before the old recorder is stopped; Needle loses the race and reads an empty file."
+      disproved:
+        - "Silence trimming caused 'You.'/'Bye.' — replaying both captured files with and without trimming gives identical output."
+
+  divide_and_conquer:
+    work:
+      findings:
+        - "Replayed (header-repaired) 5.20 s file without trim: 'Testing, testing 123. This is a test for UND.'; with trim: identical."
+        - "Replayed 0.60 s tail without trim: 'Bye.'; with trim: identical. Tail recording_AED20A42 (0.67 s) gives 'Thank you.'."
+        - "AudioManager.stopRecordingAndSendAudio (AudioManager.swift:343) queues startNewAudioSegment()'s returned old URL immediately; AudioRecordingService.startNewAudioSegment (line 131) stops the old recorder 10 ms later on another queue."
+      theories:
+        - "Whisper never hit this because spawning the whisper.cpp process takes longer than 10 ms, so the file was finalized by the time it was read (unverified)."
+      disproved: []
+
+  change_one_thing:
+    work:
+      findings: []
+      theories: []
+      disproved: []
+
+  audit_trail:
+    work:
+      findings: []
+      theories: []
+      disproved: []
+
+  check_obvious:
+    work:
+      findings: []
+      theories: []
+      disproved: []
+
+  get_fresh_view:
+    work:
+      findings: []
+      theories: []
+      disproved: []
+
+  verify_fix:
+    work:
+      findings: []
+      theories: []
+      disproved: []
+
+resolution:
+  root_cause: "Two bugs. (1) Race: in block mode, stopping hands the main recording to Needle before AVAudioRecorder.stop() finalizes the WAV header, so Needle reads 0 samples and returns nothing. (2) The ~0.6 s tail segment recorded after key release holds no speech, and Whistle hallucinates a short phrase on it ('Thank you.', 'You.', 'Bye.'), which is the only text inserted."
+  fix: "AudioRecordingService.startNewAudioSegment stops the old recorder synchronously before returning its file; block-mode stop no longer rotates to a tail segment (one recorder per key press, finalized by stopRecording before queueing); TranscriptionEngineRouter rejects unreadable or unfinalized WAVs loudly and skips recordings under 0.3 s; optional 'Keep recordings for debugging' setting plus per-dictation log line. Silence trimming reverted."
+  verified_by: "Headless replay of Jeff's captured 5.20 s recording gave 'Testing, testing 123. This is a test for UND.'; on 2026-10-26 Jeff dictated in the installed app and got 'Testing testing 123. This message was typed using dial8...' with no extra words at the end."

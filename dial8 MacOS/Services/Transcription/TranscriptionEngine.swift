@@ -1,0 +1,147 @@
+import Foundation
+import AVFoundation
+
+/// Which speech-to-text engine dictation uses. Always read from the `transcriptionEngine` setting.
+enum TranscriptionEngineKind: String, CaseIterable, Identifiable {
+    case whisper
+    case needle
+
+    static let defaultsKey = "transcriptionEngine"
+    static let keywordsFromReplacementsKey = "needleKeywordsFromReplacements"
+    static let keepRecordingsKey = "debugKeepRecordings"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .whisper: return "Whisper (whisper.cpp)"
+        case .needle: return "Needle (Cactus Whistle)"
+        }
+    }
+
+    /// The engine set in Settings; Whisper when it has never been set.
+    static var current: TranscriptionEngineKind {
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(TranscriptionEngineKind.init(rawValue:)) ?? .whisper
+    }
+}
+
+enum TranscriptionEngineError: LocalizedError {
+    case whisperNotReady
+    case unreadableRecording(String)
+    case recordingNotFinalized(String, Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .whisperNotReady:
+            return "The Whisper model isn't downloaded or loaded. Download it in Settings, or switch the engine to Needle."
+        case .unreadableRecording(let reason):
+            return "The recording couldn't be read: \(reason)"
+        case .recordingNotFinalized(let name, let bytes):
+            return "The recording \(name) (\(bytes) bytes) has no audio frames; it was handed over before it finished saving."
+        }
+    }
+}
+
+/// Routes dictation audio to the engine selected in Settings. No automatic fallback between engines.
+enum TranscriptionEngineRouter {
+    /// Recordings shorter than this hold no dictation; models hallucinate a short phrase on them.
+    static let minimumDuration: TimeInterval = 0.3
+
+    static func transcribe(audioURL: URL, language storedLanguage: String,
+                           completion: @escaping (Result<String, Error>) -> Void) {
+        let engine = TranscriptionEngineKind.current
+        let duration: TimeInterval
+        let frames: Int64
+        do {
+            (duration, frames) = try inspect(audioURL)
+        } catch {
+            DispatchQueue.main.async { completion(.failure(error)) }
+            return
+        }
+        let kept = keepRecordingIfEnabled(audioURL, engine: engine)
+        let report: (Result<String, Error>) -> Void = { result in
+            let outcome: String
+            switch result {
+            case .success(let text): outcome = "\"\(text)\""
+            case .failure(let error): outcome = "error: \(error.localizedDescription)"
+            }
+            print(String(format: "🎧 Transcription [%@] %.2f s, %lld frames%@ → %@", engine.rawValue, duration, frames,
+                         kept.map { ", kept at \($0.path)" } ?? "", outcome))
+            completion(result)
+        }
+        guard duration >= minimumDuration else {
+            print(String(format: "🎧 Skipping %.2f s recording: shorter than %.1f s", duration, minimumDuration))
+            DispatchQueue.main.async { report(.success("")) }
+            return
+        }
+        route(engine: engine, audioURL: audioURL, language: storedLanguage, completion: report)
+    }
+
+    /// Duration and frame count, throwing when the file is unreadable or was never finalized.
+    private static func inspect(_ url: URL) throws -> (TimeInterval, Int64) {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forReading: url)
+        } catch {
+            throw TranscriptionEngineError.unreadableRecording("\(url.lastPathComponent): \(error.localizedDescription)")
+        }
+        // AVAudioRecorder reserves a 4 KB header; more bytes than that with 0 frames means sizes were never written.
+        if file.length == 0 && bytes > 4096 {
+            throw TranscriptionEngineError.recordingNotFinalized(url.lastPathComponent, bytes)
+        }
+        return (Double(file.length) / file.fileFormat.sampleRate, file.length)
+    }
+
+    /// Debug aid: copies each recording to ~/Library/Caches/Dial8/recordings when the setting is on.
+    private static func keepRecordingIfEnabled(_ url: URL, engine: TranscriptionEngineKind) -> URL? {
+        guard UserDefaults.standard.bool(forKey: TranscriptionEngineKind.keepRecordingsKey),
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let folder = caches.appendingPathComponent("Dial8/recordings", isDirectory: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let copy = folder.appendingPathComponent("\(stamp)-\(engine.rawValue).wav")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: copy)
+            return copy
+        } catch {
+            print("❌ Could not keep recording: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private static func route(engine: TranscriptionEngineKind, audioURL: URL, language storedLanguage: String,
+                              completion: @escaping (Result<String, Error>) -> Void) {
+        switch engine {
+        case .whisper:
+            guard WhisperManager.shared.isReady else {
+                DispatchQueue.main.async { completion(.failure(TranscriptionEngineError.whisperNotReady)) }
+                return
+            }
+            WhisperManager.shared.transcribe(audioURL: audioURL, mode: .transcriptionOnly,
+                                             targetLanguage: storedLanguage, completion: completion)
+        case .needle:
+            let language: String?
+            switch storedLanguage {
+            case "auto": language = nil
+            case "english": language = "en"
+            case let code where NeedleEngine.supportedLanguages.contains(code): language = code
+            default:
+                DispatchQueue.main.async { completion(.failure(NeedleError.unsupportedLanguage(storedLanguage))) }
+                return
+            }
+            NeedleEngine.shared.transcribe(audioURL: audioURL, language: language,
+                                           keywords: needleKeywords(), completion: completion)
+        }
+    }
+
+    /// The "replace with" text of every enabled replacement, when the setting is on.
+    private static func needleKeywords() -> [String] {
+        guard UserDefaults.standard.bool(forKey: TranscriptionEngineKind.keywordsFromReplacementsKey) else { return [] }
+        var seen = Set<String>()
+        return TextReplacementService.shared.replacements
+            .filter(\.enabled)
+            .map { $0.replacement.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+}

@@ -126,13 +126,11 @@ class AudioRecordingService: ObservableObject {
             audioFileURL = newAudioFileURL
             recordingStartTime = Date()
             
-            // Now stop the old recorder if it exists
+            // Stop the old recorder before handing its file back: AVAudioRecorder only writes the
+            // WAV sizes on stop(), so a file returned earlier reads as 0 frames.
             if let currentRecorder = oldRecorder {
-                // Use a very small delay to ensure the new recording is running
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.01) {
-                    currentRecorder.stop()
-                    print("Stopped previous audio segment recording")
-                }
+                currentRecorder.stop()
+                print("Stopped previous audio segment recording")
             }
             
             print("Started new audio segment recording seamlessly")

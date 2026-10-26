@@ -69,6 +69,8 @@
 		236D39C32CDDA2E400F8B429 /* Exceptions for "Resources" folder in "dial8 MacOS" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				Needle/VERSION,
+				Needle/whistle.cact,
 				Whisper/whisper,
 			);
 			target = 2369467E2CB1F357002E8CBD /* dial8 MacOS */;
@@ -82,12 +84,14 @@
 				Frameworks/Mantle.framework = (CodeSignOnCopy, RemoveHeadersOnCopy, );
 				Frameworks/ReactiveObjC.framework = (CodeSignOnCopy, RemoveHeadersOnCopy, );
 				Frameworks/Squirrel.framework = (CodeSignOnCopy, RemoveHeadersOnCopy, );
+				Needle/libneedle.dylib = (CodeSignOnCopy, );
 			};
 			buildPhase = 2368A9862D714F9D00BDFFE7 /* Copy Files */;
 			membershipExceptions = (
 				Frameworks/Mantle.framework,
 				Frameworks/ReactiveObjC.framework,
 				Frameworks/Squirrel.framework,
+				Needle/libneedle.dylib,
 			);
 		};
 /* End PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
