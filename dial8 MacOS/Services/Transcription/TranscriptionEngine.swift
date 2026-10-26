@@ -20,8 +20,61 @@ enum TranscriptionEngineKind: String, CaseIterable, Identifiable {
     }
 
     /// The engine set in Settings; Whisper when it has never been set.
-    static var current: TranscriptionEngineKind {
-        UserDefaults.standard.string(forKey: defaultsKey).flatMap(TranscriptionEngineKind.init(rawValue:)) ?? .whisper
+    static var current: TranscriptionEngineKind { current(defaults: .standard) }
+
+    static func current(defaults: UserDefaults) -> TranscriptionEngineKind {
+        defaults.string(forKey: defaultsKey).flatMap(TranscriptionEngineKind.init(rawValue:)) ?? .whisper
+    }
+}
+
+/// One transcription model a text replacement can be checked for. `key` is stable and is what replacement rules store.
+struct TranscriptionModelID: Hashable, Identifiable {
+    let key: String
+
+    /// Where `WhisperManager` writes the selected Whisper size (`Small`, `largev3`, `largev3turbo`).
+    static let selectedWhisperModelKey = "SelectedWhisperModel"
+
+    static let needle = TranscriptionModelID(key: "needle", displayName: "Needle")
+    static let whisperSmall = TranscriptionModelID(key: "whisper/Small", displayName: "Whisper Small")
+    static let whisperLargeV3 = TranscriptionModelID(key: "whisper/largev3", displayName: "Whisper Large V3")
+    static let whisperLargeV3Turbo = TranscriptionModelID(key: "whisper/largev3turbo", displayName: "Whisper Large V3 Turbo")
+
+    /// Every model, in display order.
+    static let all: [TranscriptionModelID] = [.needle, .whisperSmall, .whisperLargeV3, .whisperLargeV3Turbo]
+
+    let displayName: String
+
+    var id: String { key }
+
+    private init(key: String, displayName: String) {
+        self.key = key
+        self.displayName = displayName
+    }
+
+    /// The known model with this key, or nil for an unknown key.
+    init?(key: String) {
+        guard let model = TranscriptionModelID.all.first(where: { $0.key == key }) else { return nil }
+        self = model
+    }
+
+    static func == (lhs: TranscriptionModelID, rhs: TranscriptionModelID) -> Bool { lhs.key == rhs.key }
+    func hash(into hasher: inout Hasher) { hasher.combine(key) }
+
+    /// The active model, or nil when Whisper is the engine and no size is selected.
+    static var current: TranscriptionModelID? { current(defaults: .standard) }
+
+    static func current(defaults: UserDefaults) -> TranscriptionModelID? {
+        switch TranscriptionEngineKind.current(defaults: defaults) {
+        case .needle:
+            return .needle
+        case .whisper:
+            guard let size = defaults.string(forKey: selectedWhisperModelKey), !size.isEmpty else { return nil }
+            guard let model = TranscriptionModelID(key: "whisper/\(size)") else {
+                print("❌ TranscriptionModelID: unknown Whisper size '\(size)' in \(selectedWhisperModelKey)")
+                return nil
+            }
+            return model
+        }
     }
 }
 
@@ -135,11 +188,11 @@ enum TranscriptionEngineRouter {
         }
     }
 
-    /// The "replace with" text of every enabled replacement, when the setting is on.
-    private static func needleKeywords() -> [String] {
-        guard UserDefaults.standard.bool(forKey: TranscriptionEngineKind.keywordsFromReplacementsKey) else { return [] }
+    /// The "replace with" text of every enabled replacement checked for Needle, when the setting is on.
+    static func needleKeywords(service: TextReplacementService = .shared, defaults: UserDefaults = .standard) -> [String] {
+        guard defaults.bool(forKey: TranscriptionEngineKind.keywordsFromReplacementsKey) else { return [] }
         var seen = Set<String>()
-        return TextReplacementService.shared.replacements
+        return service.replacements(for: .needle)
             .filter(\.enabled)
             .map { $0.replacement.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && seen.insert($0).inserted }
