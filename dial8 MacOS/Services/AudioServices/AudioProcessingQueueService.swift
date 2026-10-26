@@ -14,13 +14,15 @@ class AudioProcessingQueueService: ObservableObject {
     // Dependencies
     private let audioTranscriptionService: AudioTranscriptionService
     private let whisperManager: WhisperManager
+    private let defaults: UserDefaults
     
     // State
     @Published private(set) var queueLength: Int = 0
     
-    init(audioTranscriptionService: AudioTranscriptionService, whisperManager: WhisperManager = WhisperManager.shared) {
+    init(audioTranscriptionService: AudioTranscriptionService, whisperManager: WhisperManager = WhisperManager.shared, defaults: UserDefaults = .standard) {
         self.audioTranscriptionService = audioTranscriptionService
         self.whisperManager = whisperManager
+        self.defaults = defaults
         
         // Set up notification observer for audio segments ready for processing
         NotificationCenter.default.addObserver(
@@ -72,9 +74,9 @@ class AudioProcessingQueueService: ObservableObject {
     }
     
     private func processWithSelectedEngine(audioURL: URL, timestamp: Date) {
-        let selectedLanguage = UserDefaults.standard.string(forKey: "selectedLanguage") ?? "auto"
+        let selectedLanguage = defaults.string(forKey: "selectedLanguage") ?? "auto"
         
-        TranscriptionEngineRouter.transcribe(audioURL: audioURL, language: selectedLanguage) { [weak self] result in
+        TranscriptionEngineRouter.transcribe(audioURL: audioURL, language: selectedLanguage, defaults: defaults) { [weak self] result in
             guard let self = self else { return }
             
             // Clean up immediately after getting result
@@ -82,8 +84,8 @@ class AudioProcessingQueueService: ObservableObject {
             
             DispatchQueue.main.async {
                 switch result {
-                case .success(let transcription):
-                    self.audioTranscriptionService.handleTranscriptionResult(transcription, recordingStartTime: timestamp)
+                case .success(let output):
+                    self.audioTranscriptionService.handleTranscriptionResult(output.text, model: output.model, recordingStartTime: timestamp)
                 case .failure(let error):
                     TranscriptionErrorPresenter.present(error)
                 }
@@ -96,6 +98,12 @@ class AudioProcessingQueueService: ObservableObject {
     }
     
     private func sendAudioToBackend(fileURL: URL, completion: @escaping () -> Void) {
+        // Pin the model before the request goes out, as TranscriptionEngineRouter does.
+        guard let model = TranscriptionModelID.current else {
+            TranscriptionErrorPresenter.present(TranscriptionEngineError.noWhisperModelSelected)
+            completion()
+            return
+        }
         let url = URL(string: "http://localhost:8180/stt")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -137,7 +145,7 @@ class AudioProcessingQueueService: ObservableObject {
                     let transcription = TranscriptionUtils.extractTranscription(from: jsonString)
                     print("Transcription received: \(transcription)")
 
-                    self.audioTranscriptionService.handleTranscriptionResult(transcription, recordingStartTime: Date())
+                    self.audioTranscriptionService.handleTranscriptionResult(transcription, model: model, recordingStartTime: Date())
                 }
             }
 

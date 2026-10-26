@@ -183,7 +183,7 @@ class WhisperManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
         // Always use Small model instead of Base
         selectedModelSize = "Small"
         // Save this to UserDefaults
-        UserDefaults.standard.setValue(selectedModelSize, forKey: "SelectedWhisperModel")
+        UserDefaults.standard.setValue(selectedModelSize, forKey: TranscriptionModelID.selectedWhisperModelKey)
     }
 
     // Load information about available Whisper models
@@ -243,7 +243,7 @@ class WhisperManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     func startSetup(modelSize: String? = nil) {
         // Use provided model size or default to Small
         selectedModelSize = modelSize ?? "Small"
-        UserDefaults.standard.setValue(selectedModelSize, forKey: "SelectedWhisperModel")
+        UserDefaults.standard.setValue(selectedModelSize, forKey: TranscriptionModelID.selectedWhisperModelKey)
         
         // Update the UI state
         isReady = availableModels.first(where: { $0.id == selectedModelSize })?.isAvailable ?? false
@@ -284,7 +284,7 @@ class WhisperManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     func selectModel(modelSize: String) {
         // Use the provided model size
         selectedModelSize = modelSize
-        UserDefaults.standard.setValue(selectedModelSize, forKey: "SelectedWhisperModel")
+        UserDefaults.standard.setValue(selectedModelSize, forKey: TranscriptionModelID.selectedWhisperModelKey)
         loadAvailableModels()
         preloadSelectedModel() // Preload the newly selected model
     }
@@ -299,7 +299,7 @@ class WhisperManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
             if selectedModelSize == modelSize {
                 selectedModelSize = ""
                 isReady = false
-                UserDefaults.standard.setValue(selectedModelSize, forKey: "SelectedWhisperModel")
+                UserDefaults.standard.setValue(selectedModelSize, forKey: TranscriptionModelID.selectedWhisperModelKey)
                 
                 // Clear preloaded model state
                 preloadedModel = nil
