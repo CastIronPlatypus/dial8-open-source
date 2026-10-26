@@ -2,7 +2,7 @@ session:
   id: bug-2026-10-26-long-dictation-dropped
   summary: "Dictations longer than roughly 10-12 words are transcribed but never typed (Jeff's Mac and Whitney's Mac, block mode, Needle)."
   started: 2026-10-26T15:30:00
-  status: open
+  status: fixed
 
   target_behavior: "Every block-mode dictation that transcribes to text is typed, regardless of length."
   done_when: "Jeff dictates a 20+ word sentence in the installed app and it is typed in full; the log shows the flush after the transcription result."
@@ -30,5 +30,5 @@ steps:
 
 resolution:
   root_cause: "Race in block-mode flush: AudioManager.monitorQueueAndFlushWhenComplete treats 'queue is empty' as 'processing is done', but AudioProcessingQueueService empties the queue (queueLength = 0) when it starts processing the item, not when transcription completes. Transcriptions slower than one 100 ms poll (longer dictations, slower Macs) finish after the flush, so their text is accumulated and silently discarded at the next key press."
-  fix: ""
-  verified_by: ""
+  fix: "Block mode finishes each key press as one awaited sequence (BlockModeFinisher): finalized recordings -> awaited TranscriptionEngineRouter.transcribe -> TranscriptionResultHandler.finishBlock -> insertFinal. The 100 ms queue poll and the interim whenIdle hop-ordering fix were removed (commit c8400ed)."
+  verified_by: "BlockModeFlushTests (real Needle, real recording) passes; the interim whenIdle fix failed it. On 2026-10-26 Jeff dictated a long sentence in the installed notarized release build and it was typed in full."
