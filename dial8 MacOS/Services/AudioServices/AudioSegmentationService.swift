@@ -58,7 +58,9 @@ class AudioSegmentationService: ObservableObject {
         if isStreamingMode && !audioTranscriptionService.accumulatedText.isEmpty {
             guard let model = audioTranscriptionService.accumulatedModel else {
                 // Accumulated text without its pinned model is a bug; never re-read the current model for it.
-                fatalError("AudioSegmentationService: accumulated text has no pinned model: \"\(audioTranscriptionService.accumulatedText)\"")
+                TranscriptionErrorPresenter.present(TranscriptionEngineError.accumulatedTextWithoutModel(audioTranscriptionService.accumulatedText))
+                audioTranscriptionService.clearAccumulatedText()
+                return
             }
             TranscriptionResultHandler.shared.handleTranscriptionResult(
                 audioTranscriptionService.accumulatedText,

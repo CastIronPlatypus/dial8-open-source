@@ -89,9 +89,12 @@ enum TranscriptionEngineError: LocalizedError {
     case noWhisperModelSelected
     case unreadableRecording(String)
     case recordingNotFinalized(String, Int)
+    case accumulatedTextWithoutModel(String)
 
     var errorDescription: String? {
         switch self {
+        case .accumulatedTextWithoutModel(let text):
+            return "This dictation lost track of which model produced it, so it wasn't typed (this is a bug). Text: \"\(text)\""
         case .whisperNotReady:
             return "The Whisper model isn't downloaded or loaded. Download it in Settings, or switch the engine to Needle."
         case .noWhisperModelSelected:

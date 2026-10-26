@@ -123,7 +123,9 @@ struct HUDBottomButtons: View {
                     guard !accumulatedText.isEmpty else { return }
                     guard let model = AudioTranscriptionService.shared.accumulatedModel else {
                         // Accumulated text without its pinned model is a bug; never re-read the current model for it.
-                        fatalError("HUD Insert: accumulated text has no pinned model: \"\(accumulatedText)\"")
+                        // Keep the text in the HUD so it can still be copied.
+                        TranscriptionErrorPresenter.present(TranscriptionEngineError.accumulatedTextWithoutModel(accumulatedText))
+                        return
                     }
                     TranscriptionResultHandler.shared.handleTranscriptionResult(
                         accumulatedText,
