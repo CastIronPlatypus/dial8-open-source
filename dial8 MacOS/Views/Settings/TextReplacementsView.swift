@@ -448,13 +448,16 @@ struct ReplacementEditSheet: View {
                 id: existingReplacement.id,
                 triggerTexts: cleanedTriggerTexts,
                 replacement: cleanedReplacementText,
-                enabled: existingReplacement.enabled
+                enabled: existingReplacement.enabled,
+                models: existingReplacement.models
             )
         } else {
             // Create new replacement
             newReplacement = TextReplacement(
                 triggerTexts: cleanedTriggerTexts,
-                replacement: cleanedReplacementText
+                replacement: cleanedReplacementText,
+                // Until the checkbox UI (rm-model-columns-ui): the active model, or every model when none is selected.
+                models: TranscriptionModelID.current.map { [$0.key] } ?? Set(TranscriptionModelID.all.map(\.key))
             )
         }
         

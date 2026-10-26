@@ -38,6 +38,16 @@ class TranscriptionResultHandler {
         print("📝 TranscriptionResultHandler: Cleared accumulated text")
     }
     
+    /// Interim: applies the rules checked for `TranscriptionModelID.current`; skips them loudly when no model is selected.
+    // TODO(rm-model-pinned-pipeline): replace with the pinned model carried from TranscriptionEngineRouter.transcribe.
+    private func applyReplacementsForCurrentModel(to text: String) -> String {
+        guard let model = TranscriptionModelID.current else {
+            print("❌ TranscriptionResultHandler: no transcription model selected (Whisper with no size); text replacements SKIPPED for \"\(text)\"")
+            return text
+        }
+        return TextReplacementService.shared.applyReplacements(to: text, for: model)
+    }
+    
     /// Insert accumulated text and clear buffer
     func flushAccumulatedText() {
         if !accumulatedText.isEmpty {
@@ -63,14 +73,16 @@ class TranscriptionResultHandler {
                 
                 await MainActor.run {
                     // Apply text replacements after AI cleaning but before insertion
-                    let processedText = TextReplacementService.shared.applyReplacements(to: cleanedText)
+                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                    let processedText = self.applyReplacementsForCurrentModel(to: cleanedText)
                     self.handleTranscriptionInsertion(processedText, isTemporary: isTemporary)
                 }
             } catch {
                 print("⚠️ TranscriptionResultHandler: Cleaning failed, using original text")
                 await MainActor.run {
                     // Apply text replacements even when cleaning fails
-                    let processedText = TextReplacementService.shared.applyReplacements(to: text)
+                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                    let processedText = self.applyReplacementsForCurrentModel(to: text)
                     self.handleTranscriptionInsertion(processedText, isTemporary: isTemporary)
                 }
             }
@@ -86,7 +98,8 @@ class TranscriptionResultHandler {
                 }
                 
                 // Apply text replacements
-                processedText = TextReplacementService.shared.applyReplacements(to: processedText)
+                // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                processedText = self.applyReplacementsForCurrentModel(to: processedText)
                 self.handleTranscriptionInsertion(processedText, isTemporary: isTemporary)
             }
         }
@@ -110,14 +123,16 @@ class TranscriptionResultHandler {
                 
                 await MainActor.run {
                     // Apply text replacements after AI cleaning but before insertion
-                    let processedText = TextReplacementService.shared.applyReplacements(to: cleanedText)
+                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                    let processedText = self.applyReplacementsForCurrentModel(to: cleanedText)
                     self.insertAccumulatedText(processedText)
                 }
             } catch {
                 print("⚠️ TranscriptionResultHandler: Cleaning failed, using original text")
                 await MainActor.run {
                     // Apply text replacements even when cleaning fails
-                    let processedText = TextReplacementService.shared.applyReplacements(to: textToClean)
+                    // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                    let processedText = self.applyReplacementsForCurrentModel(to: textToClean)
                     self.insertAccumulatedText(processedText)
                 }
             }
@@ -133,7 +148,8 @@ class TranscriptionResultHandler {
                 }
                 
                 // Apply text replacements when cleaning is disabled
-                processedText = TextReplacementService.shared.applyReplacements(to: processedText)
+                // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                processedText = self.applyReplacementsForCurrentModel(to: processedText)
                 self.insertAccumulatedText(processedText)
             }
         }
@@ -174,7 +190,8 @@ class TranscriptionResultHandler {
                         DispatchQueue.main.async {
                             print("📲 TranscriptionResultHandler: Inserting temporary text: \"\(transcription)\"")
                             // Apply text replacements to temporary text for immediate feedback
-                            let processedText = TextReplacementService.shared.applyReplacements(to: transcription)
+                            // TODO(rm-model-pinned-pipeline): pass the model pinned at transcription start instead of the current one.
+                            let processedText = self.applyReplacementsForCurrentModel(to: transcription)
                             self.handleTranscriptionInsertion(processedText, isTemporary: true)
                         }
                     }
