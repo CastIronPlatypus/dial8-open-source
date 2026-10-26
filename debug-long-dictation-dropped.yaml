@@ -1,0 +1,34 @@
+session:
+  id: bug-2026-10-26-long-dictation-dropped
+  summary: "Dictations longer than roughly 10-12 words are transcribed but never typed (Jeff's Mac and Whitney's Mac, block mode, Needle)."
+  started: 2026-10-26T15:30:00
+  status: open
+
+  target_behavior: "Every block-mode dictation that transcribes to text is typed, regardless of length."
+  done_when: "Jeff dictates a 20+ word sentence in the installed app and it is typed in full; the log shows the flush after the transcription result."
+
+steps:
+
+  make_it_fail:
+    work:
+      findings:
+        - "Jeff dictated 'Okay, I'm going to dictate one long sentence ... very excited about that' twice with logging on (~/Library/Logs/Dial8debug/out.log); neither was typed. Two short dictations ('Okay, I'm going to dictate one long sentence.') were typed."
+      theories: []
+      disproved: []
+
+  quit_guessing_look:
+    work:
+      findings:
+        - "Long run, lines 465-480: 'Adding final audio segment to processing queue' → 'Processing queued audio segment...' → '📝 Block mode: Processing queue is empty, flushing accumulated text' → only then '🌵 Needle: 1 window(s), 0.13 s → \"Okay, ... about that.\"' and 'Accumulated text in block mode'. No 'Flushed accumulated text' follows; the next key press logs 'Cleared accumulated text'."
+        - "Short run, lines 545-561: '🌵 Needle: ... 0.06 s' and 'Accumulated text' come BEFORE 'Processing queue is empty, flushing', followed by 'Flushed accumulated text' and insertion."
+        - "Transcription succeeded in every case: the 7.73 s and 11.26 s recordings both produced the full sentence (🎧 lines 295 and 475)."
+      theories:
+        - "AudioManager.monitorQueueAndFlushWhenComplete polls every 100 ms for audioProcessingQueueService.queueLength == 0, but processNextInQueue sets queueLength = 0 as soon as it dequeues the item, before transcription finishes. When transcription takes longer than the next 100 ms tick (longer audio), the flush runs on empty text and the timer stops; the result arrives afterwards and is accumulated but never flushed."
+      disproved:
+        - "RepetitionHandler drops long text: the long text reaches 'Accumulated text in block mode' intact."
+        - "The engine cuts long audio: Needle returned the full sentence for 7.73 s and 11.26 s recordings."
+
+resolution:
+  root_cause: "Race in block-mode flush: AudioManager.monitorQueueAndFlushWhenComplete treats 'queue is empty' as 'processing is done', but AudioProcessingQueueService empties the queue (queueLength = 0) when it starts processing the item, not when transcription completes. Transcriptions slower than one 100 ms poll (longer dictations, slower Macs) finish after the flush, so their text is accumulated and silently discarded at the next key press."
+  fix: ""
+  verified_by: ""

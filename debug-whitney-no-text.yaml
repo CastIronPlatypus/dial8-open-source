@@ -1,0 +1,35 @@
+session:
+  id: bug-2026-10-26-whitney-no-text
+  summary: "Notarized DMG build installed on Whitney's MacBook Air (macOS 27.0.1): dictation never types anything."
+  started: 2026-10-26T13:50:00
+  status: open
+
+  target_behavior: "Holding the push-to-talk hotkey on Whitney's Mac and speaking inserts the spoken text."
+  done_when: "A dictation on Whitney's Mac logs a transcription and the text is inserted into the focused field."
+
+steps:
+
+  understand_system:
+    work:
+      findings:
+        - "Release builds use bundle ID com.dial8 (Development builds use com.liam.dial8), the same ID as the old Dial8 she had, so the new app inherited her old preferences: transcriptionEngine = needle, selectedLanguage = en, streamingModeEnabled = 0, hotkey pushToTalk with modifiers 1572864 (Cmd+Option)."
+        - "transcriptionHistory's newest entry is 2026-10-24 12:40; nothing since the 2026-10-26 13:18 install."
+        - "Dial8 (pid 17456) started 13:33:59; the system TCC.db Accessibility grant for com.dial8 (auth_value 2, csreq matching team 46AT9HDH26) was modified at 13:34:43, after launch."
+      theories:
+        - "The global hotkey event tap is created at launch; it was created before Accessibility/Input Monitoring were granted, so it is nil and key presses never reach Dial8 until it is relaunched (the same 'Event tap is nil' seen on Jeff's Mac)."
+      disproved:
+        - "Hotkey event tap never started: Jeff reports the HUD waveform appears and follows his voice while holding the hotkey, so the hotkey and microphone both work."
+
+  make_it_fail:
+    work:
+      findings:
+        - "Jeff reports: on Whitney's Mac the waveform animates with his voice, then nothing is typed; on his own Mac the same feature works."
+        - "Headless check on Whitney's Mac: the harness loading /Applications/Dial8.app/Contents/Resources/Frameworks/libneedle.dylib and whistle.cact transcribed a 5.2 s test WAV correctly ('Testing, testing 123. This is a test for UND.')."
+        - "No recording_*.wav left in her temp dir and no ~/Library/Caches/Dial8; `log show` has no Dial8 entries (the app logs with print() to stdout only)."
+      theories: []
+      disproved: []
+
+resolution:
+  root_cause: ""
+  fix: ""
+  verified_by: ""
